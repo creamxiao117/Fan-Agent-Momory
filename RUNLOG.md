@@ -2,76 +2,34 @@
 
 按轮次（R1…）追加；每条含巡检/门禁结果、决策与进行中的事项。当前状态见 `WORK.md`。
 
-## [2026-11-21] R37 | 中枢健康体检：门禁全绿（exit 0 / 100.0 分）但深挖出 **5 个读侧口径缺陷**
+## [2026-11-21] R37-b | 实施 D1–D6 修复（用户拍板 D5 选①）· 提交 `7173a3e` / `5bf4741` / `e41b80c`
 
-- **巡检（自跑，非复用 07:30 快照）**：`patrol_runner --root AgentMemoryHub` ⇒ 9 步全 ✅、**exit 0**、
-  **969 passed**、健康 **100.0/100**（card/skill/flywheel/llm/gate 全 100）、**0 告警**。
-- **本次增量 vs 上次基线**：卡片 704 → **748**（+44，blueprints 232→246 / experience 352→380）；
-  健康 98.5 → 100.0；`gate_health` 93.8 → 100.0。⚠️ **分数变好 ≠ 缺陷变少**——本次发现的 5 个缺陷在 100.0 分下全程未被任何门禁看见。
-- **关键发现（门禁盲区）**：query.log **写侧** 2026-09-07（`d33e5b7`）起按日切分 ⇒ `query.log-YYYY-MM-DD.jsonl`；
-  **读侧** 5 处仍硬编码 `.sync/state/query.log.jsonl`，而该文件**最后一次写入 2026-11-12**
-  ⇒ 读侧读到的是冻结 2 个多月的化石。**写侧已改、读侧未跟进 ⇒ 静默返回空，而不是报错**。
-  - `commands/status.py:159` → `today_metrics` 恒 0 ⇒ **`low_hit_rate` 告警成死代码**（`hit_rate` 恒 `None`，条件恒 False）
-  - `scripts/hub_daily_report.py:457` → 知识缺口恒空（真实近 7 天 **25** 次检索）
-  - `scripts/missing_query.py:32` → `--since-days 7` 恒 0 条 ⇒ `missing_daily.md` 每日「无缺口候选」
-  - `scripts/query_report.py:29,37-47` → 平台维度报表恒空 **+ 坏行直接崩**（legacy 第 9 行两条 JSON 粘连 ⇒ `JSONDecodeError: Extra data` ⇒ **exit 1**）；姊妹脚本 `missing_query`/`real_query_regression` 都写了 `except`，**唯独此漏了**
-  - `scripts/real_query_regression.py:37` → 回归候选集取不到真实查询（**更隐蔽**：不报错，只是恒空）
-  - **对照组**：`metrics_daily.py` / `hub_health.py` 用 `tools.mcp_audit.query_log_files(root)`（glob 全部日志）⇒ **同一份数据两套口径**，缺陷因此潜伏至今
-  - **实测对照**：快照 `searches=0` / `hit_rate=None` vs 真相 **searches=5 / hit_rate=1.0**（当日）；近 7 天真相 **25** 次
-- **附带发现 D5**：`reuse_ops` 恒 0 属**结构性**——全历史 469 条日志 `action=="reuse"` 计数 **= 0**；
-  真实复用走 `record_reuse()` 写 `reuse_daily.json`，**从不写 query.log** ⇒ 两套账本各记各的。
-- **附带发现（文档层陈旧）**：`WORK.md` 声明 704 卡 / 98.5 分（2026-11-13）已落后实测 44 张卡 ⇒ 本轮已同步（见 WORK.md）。
-- **门禁缺口**：现有 9 步只验证「读到的数据自洽」，**缺一条「读的是最新/正确数据源」**的校验
-  ⇒ 建议补第 10 步：断言「读侧消费的日志条数 == 写侧实际写入条数」。
-- **产出**：
-  - 新经验卡 `experience/query-log-daily-split-readers-stale-legacy-path.md`（grade: pitfall · evidence: measured）
-    ⇒ ingest 提升（`53b7f83`）· `build-vectors` 增量 22 条（inserted 1 / updated 21）· `hub_search` 语义命中排 **第 1**
-  - `WORK.md` 更新（卡片 748 / 健康 100.0 / 新增「🔴 待决策」段）
-  - ⚠️ **未实施任何引擎代码改动**（改引擎前须出决策单 + 人工拍板，见 WORK.md「🔴 待决策」）
-- **顺带记录**：本次 3 次 `hub_search` 触发 A2 复用累积 ⇒ 8 张卡的 `reuse_count` 自动 +1（检索副作用，非质量问题）。
-
-## [2026-11-21] R37 | 中枢健康体检：门禁全绿（exit 0 / 100.0 分）但深挖出 **6 个门禁看不见的缺陷**
-
-- **巡检（自跑，非复用 07:30 快照）**：`patrol_runner --root AgentMemoryHub` ⇒ 9 步全 ✅、**exit 0**、
-  **969 passed**、健康 **100.0/100**（card/skill/flywheel/llm/gate 全 100）、**0 告警**。
-- **本次增量 vs 上次基线**（WORK.md 2026-11-13）：卡片 704 → **748**（+44）· 健康 98.5 → 100.0 · gate 93.8 → 100.0。
-  ⚠️ **分数变好 ≠ 缺陷变少**——本次 6 个缺陷在 100.0 分下全程未被任何门禁捕获。
-
-**缺陷组 1｜读写两侧路径不同步（D1–D5，5 处消费方）**
-
-query.log **写侧** 2026-09-07（`d33e5b7`）起按日切分 ⇒ `query.log-YYYY-MM-DD.jsonl`；
-**读侧** 5 处仍硬编码 `.sync/state/query.log.jsonl`，而该文件**最后一次写入 2026-11-12**
-⇒ 读侧读到的是冻结 2 个多月的化石。**写侧改了、读侧没跟上 ⇒ 静默返回空，而不是报错。**
-
-| # | 缺陷 | 位置 | 实测（读侧 vs 真相） |
-| -- | --- | --- | --- |
-| D1 | `today_metrics` 恒 0 ⇒ **`low_hit_rate` 告警成死代码** | `commands/status.py:159` | 显示 searches=0/hit_rate=None；真相 6 次/1.0；88 天仅 2 天非 0 |
-| D2 | 知识缺口恒空 | `scripts/hub_daily_report.py:457` | `total=0`；真相近 7 天 25 次检索 |
-| D3 | 补卡候选恒空 | `scripts/missing_query.py:32` | `--since-days 7` 恒 0 条 ⇒ `missing_daily.md` 每日「无缺口候选」 |
-| D4 | 报表恒空 + **坏行直接崩** | `scripts/query_report.py:29,37-47` | **exit 1**（legacy 第 9 行两条 JSON 粘连）；姊妹脚本都有 `except`，唯独此漏 |
-| D5 | `reuse_ops` 恒 0（口径从未接通） | `status.py:188`/`metrics_daily.py:134` | 全历史 469 条日志 `action=="reuse"` 计数=0；真实复用走 `record_reuse()` 写 `reuse_daily.json`，从不写 query.log |
-
-**对照组**：`metrics_daily.py`/`hub_health.py` 用 `query_log_files(root)`（glob 全部日志）⇒ **同一份数据两套口径**，故潜伏 2 个多月。
-
-**缺陷组 2｜判据用 mtime 代理内容（D6，由后台巡检 JSON 的 `fresh.stale_total=21` 触发）**
-
-- 向量 freshness 判据按 **mtime**（`tools/semsearch.py:450-485`），而嵌入文本**只取 `body+tags`**（`:390`）
-  ⇒ 仅改 frontmatter（`reuse_count` +1）即被误判「待重建」。
-- **决定性实测**：逐卡比对「库里的 body+tags」vs「当前卡的 body+tags」⇒ **728/728 逐字节一致，真 stale = 0，误报 100%**。
-- **放大器**：`record_reuse()` 在每次检索命中时写卡 ⇒ mtime 必变 ⇒ **纯读动作污染 freshness 指标**。
-- **附带**：`_bump_reuse` 的 `read_text`/`write_text` 把 LF 卡转成 CRLF（违反 `.md`=LF 纪律，存量 89 张纯 CRLF）⇒ 与其 docstring 承诺的「最小 diff」相反。
-- **同型第 2 次**：`gate-evidence-window-isolate-by-content-not-file-mtime` 已就「按内容隔离，不要按文件 mtime」立过卡。
-
-**门禁缺口**：9 步只验证「读到的数据自洽」，缺「读的是最新/正确数据源」⇒ 建议补第 10 步断言「读侧消费的条数 == 写侧写入的条数」。
-
-**产出（全部实测通过）**
-
-- 新经验卡 2 张 ⇒ ingest 提升（`53b7f83` / `4f1559c`）· `build-vectors` 增量 · `hub_search` 语义命中均排 **第 1**
-  - `experience/query-log-daily-split-readers-stale-legacy-path.md`（pitfall·measured）
-  - `experience/vector-freshness-mtime-proxy-false-positive.md`（pitfall·measured）
-- `WORK.md` 更新（卡片 748 / 健康 100.0 / 新增「🔴 待决策」含 D1–D6）⇒ **预算门禁一度阻断**（6622 > 帽 5000）⇒ 压缩至 **4991**（合并已达成项为指针行），复跑 `startup_budget` PASS + markdownlint exit 0 + 编码 PASS
-- ⚠️ **未实施任何引擎代码改动**（改引擎前须出决策单 + 人工拍板，见 WORK.md「🔴 待决策」）
-- **顺带记录**：本次 3 次 `hub_search` 触发 A2 复用累积 ⇒ 8 张卡 `reuse_count` +1（检索副作用，非质量问题）
+- **决策单先行**（纪律要求）：`docs/compose/plans/2026-11-21-hub-read-side-path-drift-fix.md`
+  —— 逐项根因/修法/验收判据/风险回滚/边界（明确不改门禁阈值）。
+- **先证红**：新增 18 例测试（`tests/test_read_side_path_drift.py` 9 + `tests/test_semsearch_freshness_content.py` 9）。
+  **实测：撤掉修复后 11 红**（`git stash` 验证）⇒ 修复后 **18 绿** ⇒ 判据有效性闭环。
+- **修法（组件均已存在，不新增）**：
+  - **D1–D4** 5 处读侧改用 `tools.mcp_audit.query_log_files(root)`（glob 全部日志 + 兼容旧格式）
+    ⇒ 口径与 `metrics_daily` / `hub_health` 合一。
+  - **D4** `query_report.load_records` 补 `except json.JSONDecodeError`（粘连坏行曾致 exit 1 崩溃；
+    姊妹脚本早已有容错，唯独此漏）。
+  - **D5（方案①）** `record_reuse()` 计数成功时补写 `action="reuse"` 的 query.log 记录 ⇒ 消费侧零改动。
+  - **D6** `scan_stale` / `build` 判据由 `(mtime,size)` 改为 **body+tags 内容比对**
+    （库内已存 body/tags ⇒ 无需 schema 迁移）；`_bump_reuse` 改 `newline=""` 保留原行尾。
+- **判据未放宽**（反向测试钉住）：改正文/改标签**仍必**被判 stale；从未 build 的卡**仍必**stale；
+  `low_hit_rate` 阈值未动。
+- **真机前后对照**：可见记录 **101 → 471**（52 个日志文件）· `searches` 0 → **9** ·
+  `hit_rate` None → **1.0** · `reuse_ops` 0 → **1** · `stale_total` 21 → **0** · `query_report` exit 1 → **0**。
+- **踩坑（自身）**：
+  ① 新函数 `_embed_text` **与既有同名函数冲突**（既有的是「文本→向量」的嵌入实现）
+  ⇒ 报 `'str' object has no attribute 'body'` ⇒ 改名 `_card_embed_text`（教训：**新增私有函数前先查同名**）。
+  ② 首次全量跑出 **22 failed** ⇒ 用 `git stash` 对照确认「**全部由本次改动引入**」（非存量），
+  逐个定位后归零；其中 `INVENTORY.json` 漂移是新增测试文件导致 ⇒ 跑 `inventory --write` 重渲。
+  ③ 既有测试 `test_scan_stale_reports_modified_since_build` **编码了旧的 mtime 代理行为**
+  ⇒ 改为内容口径，并把「只改 frontmatter 不 stale / 改正文必 stale」两个方向补进新测试文件。
+- **验收**：全量 **987 passed**（基线 969 + 新增 18）· ruff check+format 全绿 · 巡检 **exit 0** · 编码 PASS。
+- **经验回写**：新卡 `experience/write-side-changed-read-side-silent-empty-and-proxy-granularity.md`
+  （`e41b80c`）· `hub_search` 语义命中排 **第 1**，与另两张同批卡互链。
 
 ## [2026-11-13] R36 | 主仓 CI 剩余两红项治本 ⇒ **CI 首次全绿** + 中枢本轮两卡入库
 

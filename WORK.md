@@ -6,9 +6,9 @@
 
 ## 当前状态（卡片/测试/grade/账本=2026-11-21，其余 2026-11-02）
 
-- 卡片 **748**（blueprints 246/experience 380/methodology 77/projects 24/rules 13/longterm 8）；lint **全 0**
-- 巡检 **9 步**；**pytest 969 passed**；健康 **100.0/100** ⇒ ✅ exit 0
-  ⚠️ 门禁只证明「读到的数据自洽」，不证明「读的是对的数据」——体检实测 5 个读侧消费方仍读旧日志（见下「🔴 待决策」）。
+- 卡片 **749**（blueprints 246/experience 382/methodology 77/projects 24/rules 13/longterm 8）；lint **全 0**
+- 巡检 **9 步**；**pytest 987 passed**；健康 **100.0/100** ⇒ ✅ exit 0
+  ⚠️ 门禁只证明「读到的数据自洽」，不证明「读的是对的数据」——2026-11-21 已修 6 处（见下「✅ 已修复」），但该门禁缺口本身仍在。
 - **门禁 9→3 且 scope-gated**（`common/gate_scope.py`，按 staged 触发）⇒「他人未提交改动阻断提交」缺陷已消除
 - **grade 覆盖 100%**（iron 7/proven 136/domain 214/pitfall 45/task 302）；**L1 由 `grade=iron` 派生**；**正交轴 `evidence`**（t1 92·measured 57）
 - 平台元数据**单源**（`hub.config.yaml`）；账本 `capabilities.json|md`+`INVENTORY.json`（**114 条**：keep 107·manual-cli 7·unused 0）
@@ -28,20 +28,22 @@
 | **A5–A7** | ✅ `/hub-write`（预览+确认制）· 检索/失败可见 · 预算帽（棘轮+60%）· 盘点卡去数字化 | R26 |
 | **A8–A10** | ✅ `evidence` 字段（none/measured/t1）· 检索侧加成+透出+标 `[measured]`·回填 149 张（`2026-11-02-evidence-axis.md`）｜ workbuddy 收紧为「近 14 天用过+近 7 天零检索」｜ 推中枢仓（`409f5ec`+`adc3055`）· 告警线 58000 · hermes 动态约束（「基线+窗口增量」）· 指针模式 ↓72.1% | 卡 `2026-11-13-platform-memory-pointer-mode.md` |
 
-### 🔴 待决策｜2026-11-21 体检新发现（改引擎代码前须出决策单 + 人工拍板）
+### ✅ 已修复｜2026-11-21 体检 6 缺陷（用户拍板 D5 选①）· 提交 `7173a3e`+`5bf4741`+`e41b80c`
 
-**根因**：query.log **写侧** 2026-09-07 起按日切分（`d33e5b7`），**读侧** 5 处仍硬编码旧单文件 `.sync/state/query.log.jsonl`（最后写入 2026-11-12）⇒ 读到冻结 2 个月的化石。
+**决策单**：`docs/compose/plans/2026-11-21-hub-read-side-path-drift-fix.md`
 
-- **D1** `today_metrics` 恒 0 ⇒ **`low_hit_rate` 告警成死代码**（`commands/status.py:159`）：快照 searches=0/hit_rate=None，真实当日 5 次检索/命中率 1.0；88 天仅 2 天非 0
-- **D2** 知识缺口恒空（`scripts/hub_daily_report.py:457`）：`total=0`，真实近 7 天 25 次检索
-- **D3** 补卡候选恒空（`scripts/missing_query.py:32`）：`--since-days 7` 恒 0 条 ⇒ `missing_daily.md` 每日「无缺口候选」
-- **D4** 报表恒空 + **坏行直接崩**（`scripts/query_report.py:29,37-47`）：**exit 1**（legacy 第 9 行两条 JSON 粘连），姊妹脚本都有 `except` 唯独此漏
-- **D5** `reuse_ops` 恒 0（`status.py:188`/`metrics_daily.py:134`）：全历史 469 条日志 `action=="reuse"` 计数=0；真实复用走 `record_reuse()` 写 `reuse_daily.json`，从不写 query.log
-- **D6** 向量 freshness 判据按 **mtime** 而非内容（`tools/semsearch.py:450-485`；嵌入只取 `body+tags` `:390`）⇒ 仅改 frontmatter 即误判「待重建」。**实测 728/728 卡 body+tags 逐字节一致 ⇒ 真 stale=0，误报 100%**；连带 `_bump_reuse` 把 LF 卡转 CRLF（违反 `.md`=LF，存量 89 张）。**同型第 2 次**（`gate-evidence-window-...`）
-- **对照组**：`metrics_daily.py`/`hub_health.py` 用 `query_log_files(root)`（glob 全部日志）⇒ **同一份数据两套口径**，故潜伏 2 个多月
-- **修法（已写进卡，未实施）**：① 5 处读侧改用 `query_log_files(root)`（组件已存在）② `query_report.load_records` 补 `except JSONDecodeError` ③ **先证红**：用按日切分日志作夹具断言 `searches > 0` ④ D5 需拍板 ⑤ D6 判据改按 body+tags 比对（**不放宽**）+ `_bump_reuse` 用 `newline=""`
-- **证据卡**：`experience/query-log-daily-split-readers-stale-legacy-path.md`（`53b7f83`）· `experience/vector-freshness-mtime-proxy-false-positive.md`（`4f1559c`）
-- **门禁缺口**：9 步只验证「读到的数据自洽」，缺「读的是最新/正确数据源」⇒ 建议补第 10 步断言「读侧条数 == 写侧条数」
+| # | 缺陷 | 修法 | 修复前 → 修复后 |
+| -- | --- | --- | --- |
+| D1–D4 | 读侧仍读旧单文件（写侧 2026-09-07 起按日切分） | 5 处改用 `query_log_files(root)`（组件已存在） | 可见记录 101 → **471**；`searches` 0 → **9**；`hit_rate` None → **1.0** |
+| D4 | 粘连坏行致 `query_report` **exit 1 崩溃** | 补 `except JSONDecodeError` | exit 1 → **0** |
+| D5 | `reuse_ops` 恒 0（两套账本） | **方案①**：`record_reuse()` 补写 `action=reuse` | 0 → **1**（口径=当日被复用卡数） |
+| D6 | freshness 用 mtime 代理内容 ⇒ 100% 误报 | 判据改按 `body+tags` 内容比对 | `stale_total` 21 → **0** |
+| D6-c | `_bump_reuse` 把 LF 卡转 CRLF | `newline=""` 读写 | 行尾原样保留 |
+
+- **判据均未放宽**：改正文/改标签**仍必**被检出（反向测试钉住）；`low_hit_rate` 阈值未动。
+- **先证红**：新增 18 例（撤修复时 **11 红**）；全量 **987 passed**（基线 969）· ruff 全绿 · 巡检 exit 0。
+- **门禁缺口仍在**：9 步只验证「读到的数据自洽」，缺「读的是最新/正确数据源」⇒ **建议补第 10 步**断言「读侧条数 == 写侧条数」。
+- **证据卡**：`query-log-daily-split-readers-stale-legacy-path`·`vector-freshness-mtime-proxy-false-positive`·`write-side-changed-read-side-silent-empty-and-proxy-granularity`
 
 ### T1 判据（重跑 + 口径修正）
 
