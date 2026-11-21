@@ -6,8 +6,8 @@
 
 ## 当前状态（卡片/测试/grade/账本=2026-11-21，其余 2026-11-02）
 
-- 卡片 **749**（blueprints 246/experience 382/methodology 77/projects 24/rules 13/longterm 8）；lint **全 0**
-- 巡检 **9 步**；**pytest 987 passed**；健康 **100.0/100** ⇒ ✅ exit 0
+- 卡片 **750**（blueprints 246/experience 382/methodology 77/projects 24/rules 13/longterm 8）；lint **全 0**
+- 巡检 **10 步**（+`read_side_consistency`）；**pytest 993 passed**；健康 **100.0/100** ⇒ ✅ exit 0
   ⚠️ 门禁只证明「读到的数据自洽」，不证明「读的是对的数据」——2026-11-21 已修 6 处（见下「✅ 已修复」），但该门禁缺口本身仍在。
 - **门禁 9→3 且 scope-gated**（`common/gate_scope.py`，按 staged 触发）⇒「他人未提交改动阻断提交」缺陷已消除
 - **grade 覆盖 100%**（iron 7/proven 136/domain 214/pitfall 45/task 302）；**L1 由 `grade=iron` 派生**；**正交轴 `evidence`**（t1 92·measured 57）
@@ -42,7 +42,7 @@
 
 - **判据均未放宽**：改正文/改标签**仍必**被检出（反向测试钉住）；`low_hit_rate` 阈值未动。
 - **先证红**：新增 18 例（撤修复时 **11 红**）；全量 **987 passed**（基线 969）· ruff 全绿 · 巡检 exit 0。
-- **门禁缺口仍在**：9 步只验证「读到的数据自洽」，缺「读的是最新/正确数据源」⇒ **建议补第 10 步**断言「读侧条数 == 写侧条数」。
+- **门禁缺口已补**：新增第 10 步 `read_side_consistency`（断言「各消费方可见记录数 == 规范口径解析成功数」）⇒ 提交 `b859a66`。
 - **证据卡**：`query-log-daily-split-readers-stale-legacy-path`·`vector-freshness-mtime-proxy-false-positive`·`write-side-changed-read-side-silent-empty-and-proxy-granularity`
 
 ### T1 判据（重跑 + 口径修正）
