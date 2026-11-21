@@ -1,5 +1,5 @@
-# @version V4.0 / 2026-10-02 / pi / 中枢每日巡检编排层（8 步，唯一注册表 = patrol/pipeline.py）
-"""patrol_runner.py — 中枢每日健康巡检编排层（v4.0：25 步 → **8 步**）
+# @version V4.1 / 2026-11-21 / pi / 中枢每日巡检编排层（10 步，唯一注册表 = patrol/pipeline.py）
+"""patrol_runner.py — 中枢每日健康巡检编排层（v4.1：25 步 → **10 步**，步数由注册表派生）
 
 ## 本轮改动的理由（M0.5/Task 7）
 
@@ -204,7 +204,7 @@ def _apply_gate_health(snapshot: dict, steps: list[StepResult]) -> None:
 
 
 def run_patrol(root: Path, *, dry_run: bool = False, skip_if_exists: bool = False, **_deprecated) -> PatrolReport:
-    """执行 8 步巡检（顺序与实现见 `patrol/pipeline.py::STEPS`）。"""
+    """执行巡检（步数与顺序见 `patrol/pipeline.py::STEPS`，**注册表即事实源**）。"""
     if skip_if_exists:
         skipped = _skip_if_exists_report(root)
         if skipped is not None:
@@ -219,7 +219,7 @@ def run_patrol(root: Path, *, dry_run: bool = False, skip_if_exists: bool = Fals
     # 都以其为根，旧编排层用的是 `parents[1]`。
     engine_dir = Path(__file__).resolve().parents[1]
 
-    stage = StageResult(name="巡检（8 步）")
+    stage = StageResult(name=f"巡检（{len(STEPS)} 步）")
     all_steps: list[StepResult] = []
     for name, stage_name, fn_name in STEPS:
         if dry_run:
@@ -264,7 +264,7 @@ def run_patrol(root: Path, *, dry_run: bool = False, skip_if_exists: bool = Fals
 def main() -> int:
     import argparse
 
-    parser = argparse.ArgumentParser(prog="patrol", description="中枢每日健康巡检 v4.0（8 步流水线）")
+    parser = argparse.ArgumentParser(prog="patrol", description=f"中枢每日健康巡检 v4.1（{len(STEPS)} 步流水线）")
     parser.add_argument("--root", required=True, help="中枢根目录")
     parser.add_argument("--dry-run", action="store_true", help="仅打印计划，不实际执行")
     parser.add_argument("--skip-if-exists", action="store_true", help="幂等：今日快照已存在则跳过")

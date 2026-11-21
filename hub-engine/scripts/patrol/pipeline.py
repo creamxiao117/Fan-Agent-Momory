@@ -58,6 +58,7 @@ from scripts.patrol.steps import (  # noqa: E402
     _step_auto_pytest_fix,
     _step_lint,
     _step_pytest,
+    _step_read_side_consistency,
     _step_render_check,
     _step_router_sync,
     _step_ruff,
@@ -77,6 +78,7 @@ STEPS: tuple[tuple[str, str, str], ...] = (
     ("lint", "库健康", "_step_library_health"),
     ("render_check", "库健康", "_step_render_check_p"),
     ("audit", "库一致性", "_step_hub_audit"),
+    ("read_side_consistency", "库一致性", "_step_read_side_consistency_p"),
     ("recall", "检索质量", "_step_recall"),
     ("reconcile", "平台对账", "_step_reconcile"),
     ("secret_sentry", "安全", "_step_secret_sentry"),
@@ -124,6 +126,22 @@ def _step_render_check_p(root: Path, engine_dir: Path) -> StepResult:
     """
     results = [_step_render_check(root), _step_startup_budget()]
     return _combine(results, "render_check", "库健康")
+
+
+def _step_read_side_consistency_p(root: Path, engine_dir: Path) -> StepResult:
+    """第 10 步：读侧口径一致性（写侧改了格式、读侧没跟上 ⇒ 静默返回空）。
+
+    判据：各读侧消费方可见记录数 == 规范口径（`query_log_files`）解析成功数。
+    """
+    r = _step_read_side_consistency(root)
+    return StepResult(
+        name="read_side_consistency",
+        stage="库一致性",
+        status=r.status,
+        exit_code=r.exit_code,
+        output=r.output,
+        meta=r.meta,
+    )
 
 
 def _step_recall(root: Path, engine_dir: Path) -> StepResult:
@@ -344,6 +362,7 @@ IMPL = {
     "_step_library_health": _step_library_health,
     "_step_render_check_p": _step_render_check_p,
     "_step_hub_audit": _step_hub_audit,
+    "_step_read_side_consistency_p": _step_read_side_consistency_p,
     "_step_recall": _step_recall,
     "_step_reconcile": _step_reconcile,
     "_step_secret_sentry": _step_secret_sentry,

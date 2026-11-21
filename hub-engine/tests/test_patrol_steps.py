@@ -122,6 +122,7 @@ _STEP_CALLS = [
     ("lint", lambda hub, eng: patrol.pipeline.IMPL["_step_library_health"](hub, eng)),
     ("render_check", lambda hub, eng: patrol.pipeline.IMPL["_step_render_check_p"](hub, eng)),
     ("audit", lambda hub, eng: patrol.pipeline.IMPL["_step_hub_audit"](hub, eng)),
+    ("read_side_consistency", lambda hub, eng: patrol.pipeline.IMPL["_step_read_side_consistency_p"](hub, eng)),
     ("recall", lambda hub, eng: patrol.pipeline.IMPL["_step_recall"](hub, eng)),
     ("reconcile", lambda hub, eng: patrol.pipeline.IMPL["_step_reconcile"](hub, eng)),
     ("secret_sentry", lambda hub, eng: patrol.pipeline.IMPL["_step_secret_sentry"](hub, eng)),
@@ -155,7 +156,10 @@ def test_step_table_covers_every_registered_step():
     assert registered - covered == set(), f"新增步骤未覆盖: {sorted(registered - covered)}"
     # 2026-10-02：+1 = `audit`（hub_audit 系统性体检）——它覆盖 lint/render_check 看不见的
     # **跨文件**一致性（悬空指针 / iron 是否绑 gate / 台账一致性 / 文档漂移 / 数据完整性）
-    assert len(registered) == 9, f"巡检应为 9 步，实际 {len(registered)}"
+    # 2026-11-21：+1 = `read_side_consistency`（读侧口径一致性）——
+    # 防「写侧改了 query.log 格式、读侧没跟上 ⇒ 静默返回空」复发
+    # （2026-11-21 体检实测：该缺陷潜伏 2 个多月，9 步门禁无一能看见）。
+    assert len(registered) == 10, f"巡检应为 10 步，实际 {len(registered)}"
 
 
 @pytest.mark.parametrize(("name", "call"), _STEP_CALLS, ids=[n for n, _ in _STEP_CALLS])

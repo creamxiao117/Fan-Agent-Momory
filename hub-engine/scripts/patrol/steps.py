@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -636,3 +637,142 @@ def _generate_suggestions(report: PatrolReport) -> list[str]:
         suggestions.append("✅ 系统健康，自动修复层已处理完毕，无需额外操作")
 
     return suggestions
+
+
+# ===========================================================================
+# 第 10 步：读侧口径一致性（防「写侧改了格式、读侧没跟上」复发）
+# ===========================================================================
+#
+# 缺陷来源（2026-11-21 中枢体检）：query.log **写侧** 2026-09-07 起按日切分
+# （`query.log-YYYY-MM-DD.jsonl`），**读侧** 5 处仍硬编码旧单文件
+# （`.sync/state/query.log.jsonl`，最后写入停在 2026-11-12）
+# ⇒ 读侧读到**冻结 2 个多月的化石** ⇒ **静默返回空**（不抛异常）
+# ⇒ `today_metrics.searches` 恒 0、`hit_rate` 恒 None、`low_hit_rate` 告警成死代码、
+#    `missing_daily.md` 每日「无缺口候选」、`query_report` 直接 exit 1 崩溃。
+#
+# 为什么当时的 9 步巡检没抓到：**每一步只验证「读到的数据自洽」**，
+# 没有一步验证「读到的是**正确的数据源**」⇒ 门禁有结构性盲区。
+#
+# 本步的判据：**各读侧消费方实际可见的记录数，必须等于「按规范口径解析成功的记录数」**。
+# ⚠️ 用「解析成功数」而非「文件行数」：粘连坏行（两条 JSON 写在一行）
+#    **整行跳过**是设计如此（与姊妹脚本一致）⇒ 按行数比会假红。
+
+_READ_SIDE_CONSUMERS: tuple[tuple[str, object], ...] = (
+    ("missing_query", None),
+    ("query_report", None),
+    ("real_query_regression", None),
+    ("metrics_daily", None),
+)
+
+
+def _canonical_query_log_stats(root: Path) -> tuple[int, int]:
+    """规范口径：返回 (解析成功的记录数, 坏行数)。
+
+    数据源 = `tools.mcp_audit.query_log_files(root)`（glob 全部日志 + 兼容旧格式）
+    ⇒ **写侧与读侧共用同一个入口** ⇒ 口径天然对齐。
+    """
+    from tools.mcp_audit import query_log_files
+
+    parsed = 0
+    bad = 0
+    for f in query_log_files(root):
+        if not f.is_file():
+            continue
+        try:
+            lines = f.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                json.loads(line)
+            except json.JSONDecodeError:
+                bad += 1
+                continue
+            parsed += 1
+    return parsed, bad
+
+
+def _consumer_visible_count(name: str, root: Path) -> int:
+    """某个消费方**实际**能看到的记录数（走它自己的 load_records）。"""
+    if name == "missing_query":
+        from scripts.missing_query import load_records
+
+        return len(load_records(root))
+    if name == "query_report":
+        from scripts.query_report import load_records
+
+        return len(load_records(root))
+    if name == "real_query_regression":
+        from scripts.real_query_regression import load_records
+
+        return len(load_records(root))
+    if name == "metrics_daily":
+        from scripts.metrics_daily import load_records
+
+        return len(load_records(root))
+    raise KeyError(f"未知消费方：{name}")
+
+
+def _step_read_side_consistency(root: Path) -> StepResult:
+    """第 10 步：读侧口径一致性 —— 各消费方可见记录数 == 规范口径解析成功数。
+
+    目的：把「写侧改了格式、读侧没跟上」这类**静默返回空**的缺陷挡在巡检里。
+    判据**不放宽**：任一消费方少读 ⇒ fail（退出码 1）。
+    """
+    try:
+        canonical, bad = _canonical_query_log_stats(root)
+    except Exception as exc:  # pragma: no cover - 环境异常退化为 skip
+        return StepResult(
+            name="read_side_consistency",
+            stage="库一致性",
+            status="skip",
+            exit_code=0,
+            output=f"⏭️ 无法读取 query.log：{exc}",
+        )
+
+    if canonical == 0:
+        # 无证据 ≠ 不一致（与其它步「环境缺失不阻断」口径一致）
+        return StepResult(
+            name="read_side_consistency",
+            stage="库一致性",
+            status="skip",
+            exit_code=0,
+            output="⏭️ 无 query.log 记录，跳过",
+        )
+
+    rows: list[str] = []
+    bad_ones: list[str] = []
+    for name, _fn in _READ_SIDE_CONSUMERS:
+        try:
+            seen = _consumer_visible_count(name, root)
+        except Exception as exc:  # pragma: no cover - 单个消费方异常不掩盖其他
+            bad_ones.append(f"{name}(异常: {exc})")
+            continue
+        rows.append(f"{name}={seen}")
+        if seen != canonical:
+            bad_ones.append(f"{name}={seen}(应为 {canonical})")
+
+    detail = " · ".join(rows)
+    if bad_ones:
+        return StepResult(
+            name="read_side_consistency",
+            stage="库一致性",
+            status="fail",
+            exit_code=1,
+            output=(
+                f"❌ 读侧口径不一致：{' · '.join(bad_ones)}"
+                f" | 规范口径解析成功 {canonical} 条（坏行 {bad} 条，粘连行整行跳过）"
+                f" | 明细: {detail}"
+                " ⇒ 读侧漏读按日切分日志（写侧已改格式、读侧未跟进）"
+            ),
+        )
+    return StepResult(
+        name="read_side_consistency",
+        stage="库一致性",
+        status="pass",
+        exit_code=0,
+        output=f"✅ 读侧口径一致：各消费方均可见 {canonical} 条（坏行 {bad} 条）| {detail}",
+    )

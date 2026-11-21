@@ -18,7 +18,7 @@ from scripts.patrol.core import (
     _run_cmd,
     _run_step,
 )
-from scripts.patrol.pipeline import STEP_ORDER, STEPS  # 8 步唯一注册表（2026-10-02）
+from scripts.patrol.pipeline import STEP_ORDER, STEPS  # 10 步唯一注册表（2026-11-21：+read_side_consistency）
 from scripts.patrol.report import (
     _print_alerts,
     _print_autofix_results,
