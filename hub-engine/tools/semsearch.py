@@ -219,6 +219,34 @@ def _sig(full: Path) -> tuple[float, int] | None:
         return None
 
 
+def _card_embed_text(card) -> str:
+    """**被嵌入的文本**（与 `build()` 落库时完全一致）。
+
+    ⚠️ 2026-11-21（D6）：嵌入文本 = 正文 + 标签，**不含 frontmatter**。
+    ⇒ `reuse_count` / `grade` / `updated` 等 frontmatter 字段变化**不影响向量**。
+    ⇒ freshness 判据必须比**这个文本**，而不是文件 mtime。
+
+    ⚠️ 命名说明：不可叫 `_embed_text`——那个名字已被**嵌入实现**
+    （`_embed_text(text) -> vector`，见文件顶部 `set_embed_backend(_embed_text)`）占用。
+    """
+    return f"{card.body} {' '.join(card.tags)}"
+
+
+def _content_sig(card) -> str | None:
+    """内容签名：被嵌入文本的 sha1（短）。
+
+    用它替代 mtime+size 作为「内容是否变了」的判据：
+    - 改正文 / 改标签 ⇒ 签名变 ⇒ 真正需要重建向量；
+    - 只改 frontmatter（如 `reuse_count` 自增）⇒ 签名不变 ⇒ 向量本就无需重建。
+    """
+    import hashlib
+
+    text = _card_embed_text(card)
+    if not text:
+        return None
+    return hashlib.sha1(text.encode("utf-8", errors="replace")).hexdigest()[:16]
+
+
 def _full_path(root: Path, p: Path) -> Path:
     """card.path → 规范绝对路径；防 `--root` 相对传参造成的 root 双重拼接。
 
@@ -366,8 +394,14 @@ def build(root: Path) -> dict:
                 rebuild = True
         if rebuild:
             conn.execute("DELETE FROM docs")
+        # ⚠️ 2026-11-21（D6）：复用判定由 (mtime, size) 改为 **内容比对**（body+tags）。
+        # 原判据把「文件被写过」当成「内容变了」⇒ 仅 frontmatter 变化
+        # （`reuse_count` 自增 = A2 复用累积，每次检索命中都会触发）
+        # 也会被判「内容已变」⇒ **白白重新 embedding**（实测一次 build 白跑 21 次）
+        # ⇒ 且 `scan_stale` 同步误报「待重建」。
+        # 库内已存 body/tags ⇒ 直接比对，无需 schema 迁移。
         existing = {
-            r[1]: (r[0], r[2], r[3], r[4]) for r in conn.execute("SELECT id, path, mtime, size, synced_at FROM docs")
+            r[1]: (r[0], r[2], r[3], r[4]) for r in conn.execute("SELECT id, path, body, tags, synced_at FROM docs")
         }
         stats = {"reused": 0, "inserted": 0, "updated": 0, "removed": 0, "embedded": 0}
         current: set[str] = set()
@@ -387,9 +421,12 @@ def build(root: Path) -> dict:
             current.add(full)
             sig = _sig(card.path)
             old = existing.get(full)
-            text = f"{card.body} {' '.join(card.tags)}"
-            # 签名未变 → 复用已有行（含向量），仅刷新同步时间（freshness 变更追踪）
-            if old is not None and sig is not None and (old[1], old[2]) == sig:
+            text = _card_embed_text(card)
+            tags_joined = ",".join(card.tags)
+            # 内容未变 → 复用已有行（含向量），仅刷新同步时间（freshness 变更追踪）
+            # ⚠️ D6：判据是**被嵌入的文本**（body+tags），不是文件 mtime ⇒
+            # 只改 frontmatter（如 reuse_count 自增）不再触发无意义的重新 embedding。
+            if old is not None and old[1] == card.body and old[2] == tags_joined:
                 conn.execute("UPDATE docs SET synced_at=? WHERE id=?", (now, old[0]))
                 stats["reused"] += 1
                 continue
@@ -450,35 +487,48 @@ def build(root: Path) -> dict:
 def scan_stale(root: Path) -> dict:
     """freshness 变更追踪：检出「内容已变但向量未同步」的待重建卡（OpenViking pending_child_changes）。
 
-    判据：卡文件 mtime 新于向量库该行 synced_at → 说明卡片在最近一次 build-vectors 之后
-    又改动过（或从未被向量化），检索仍会命中旧向量。按 type 目录聚合返回，纯只读软汇报，
-    不提交、不改库、不算告警（嵌入向量通道退化时也如实暴露，供巡检提示补跑 build-vectors）。
+    ⚠️ 2026-11-21 修（体检 **D6**：判据用 mtime 代理内容 ⇒ 100% 误报）。
 
+    **原判据**：卡文件 mtime 新于向量库该行 synced_at ⇒ 判「内容已变」。
+    **问题**：嵌入文本 = `body + tags`（**不含 frontmatter**），
+    而 A2 复用累积（`record_reuse`）在**每次检索命中**时都会改 `reuse_count`
+    ⇒ 卡被写 ⇒ mtime 必变 ⇒ 被误判「待重建」。
+    实测：逐卡比对库内 body+tags 与当前卡 body+tags ⇒ **728/728 逐字节一致 ⇒ 真 stale = 0**，
+    而 `stale_total` 却报 21/4 ⇒ **误报 100%**；且「纯读动作」反过来污染了指标。
+
+    **新判据**：比对**被嵌入的文本**（body+tags）——
+    - 库里没有该卡（从未向量化）⇒ stale（真）；
+    - 库里的 body/tags 与当前卡不同 ⇒ stale（真，改正文/改标签）；
+    - 仅 frontmatter 变化（`reuse_count` 自增等）⇒ **不是** stale（向量本就无需重建）。
+
+    ⇒ **判据不放宽**：改正文的卡仍必被检出（反向测试见 `tests/test_semsearch_freshness_content.py`）。
+
+    按 type 目录聚合返回，纯只读软汇报，不提交、不改库、不算告警。
     返回 {"stale_by_dir": {dir: count}, "total": n, "path_examples": [..]}。
     """
     db = db_path(root)
     stale_by_dir: dict[str, int] = {}
     examples: list[str] = []
-    synced: dict[str, float] = {}
+    # path → (body, tags)：库内**已向量化**的卡的嵌入文本
+    stored: dict[str, tuple[str, str]] = {}
     have_db = db.exists()
     if have_db:
         conn = sqlite3.connect(db)
         try:
             _ensure_schema(conn)  # 旧库无 synced_at 列时幂等补齐（真机读侧安全）
-            synced = {
-                str(r[0]): r[1] or 0.0
-                for r in conn.execute("SELECT path, synced_at FROM docs WHERE embedding IS NOT NULL").fetchall()
+            stored = {
+                str(r[0]): (r[1] or "", r[2] or "")
+                for r in conn.execute("SELECT path, body, tags FROM docs WHERE embedding IS NOT NULL").fetchall()
             }
         finally:
             conn.close()
     for card in _scan_cards(root):
         full = _full_path(root, card.path)
-        sig = _sig(full)
-        if sig is None:
-            continue
-        mtime = sig[0]
-        row = synced.get(str(full))
-        if row is None or mtime > row:
+        body = card.body or ""
+        tags_joined = ",".join(card.tags)
+        row = stored.get(str(full))
+        # 库里没有 ⇒ 从未向量化（真 stale）；库里 body/tags 不同 ⇒ 真改了内容（真 stale）
+        if row is None or row[0] != body or row[1] != tags_joined:
             sub = getattr(card, "type", "unknown") or "unknown"
             stale_by_dir[sub] = stale_by_dir.get(sub, 0) + 1
             if len(examples) < 3:

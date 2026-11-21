@@ -153,15 +153,32 @@ def collect_llm_status() -> dict:
 
 
 def collect_today_metrics(root: Path) -> dict:
-    """聚合今日查询指标。"""
+    """聚合今日查询指标。
+
+    ⚠️ 2026-11-21 修（**读侧口径漂移**，体检 D1）：原实现硬编码读旧单文件
+    `.sync/state/query.log.jsonl`，而**写侧**自 2026-09-07 起已按日切分为
+    `query.log-YYYY-MM-DD.jsonl` ⇒ 旧单文件最后写入停在 2026-11-12
+    ⇒ 本函数长期读到「冻结 2 个多月的化石」⇒ `searches` 恒 0、`hit_rate` 恒 None
+    ⇒ `low_hit_rate` 告警（条件 `hit_rate is not None and 0 < hit_rate < 0.6`）**恒不触发**。
+
+    修法：改用 `tools.mcp_audit.query_log_files(root)`（glob 全部日志 + 兼容旧格式），
+    与 `scripts/metrics_daily.py`、`scripts/hub_health.py` **口径合一**。
+    判据阈值未放宽——数据变准后告警自然恢复。
+    """
     from tools.lint import _all_cards
+    from tools.mcp_audit import query_log_files
 
-    log_path = root / ".sync" / "state" / "query.log.jsonl"
     search_count = hit = miss = reuse_ops = 0
+    today = datetime.now(timezone(timedelta(hours=+8))).date()
 
-    if log_path.is_file():
-        today = datetime.now(timezone(timedelta(hours=+8))).date()
-        for line in log_path.read_text(encoding="utf-8").splitlines():
+    for log_file in query_log_files(root):
+        if not log_file.is_file():
+            continue
+        try:
+            lines = log_file.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        for line in lines:
             line = line.strip()
             if not line:
                 continue

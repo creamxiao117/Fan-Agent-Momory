@@ -35,17 +35,31 @@ LOCAL_TZ = timezone(timedelta(hours=+8))  # Asia/Shanghai
 
 
 def load_records(root: Path) -> list[dict]:
-    log = Path(root) / LOG
-    if not log.exists():
-        return []
+    """读全部 query.log（按日切分 + 旧单文件），容忍残行。
+
+    ⚠️ 2026-11-21 修（**读侧口径漂移**，体检 D3）：原实现只读旧单文件
+    `.sync/state/query.log.jsonl`，而写侧自 2026-09-07 起已按日切分 ⇒
+    该文件最后写入停在 2026-11-12 ⇒ 补卡候选**恒空**（`--since-days 7` 也恒 0 条）。
+    改用 `tools.mcp_audit.query_log_files(root)`（glob 全部日志 + 兼容旧格式）。
+    """
+    try:
+        from tools.mcp_audit import query_log_files
+
+        files = query_log_files(root)
+    except ImportError:  # pragma: no cover - 极端环境退化为旧单文件
+        files = [Path(root) / LOG]
+
     out = []
-    for line in log.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line:
-            try:
-                out.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue  # 容忍残行，不影响分析
+    for log in files:
+        if not Path(log).exists():
+            continue
+        for line in Path(log).read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line:
+                try:
+                    out.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue  # 容忍残行，不影响分析
     return out
 
 

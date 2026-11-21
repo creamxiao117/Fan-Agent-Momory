@@ -32,9 +32,43 @@ CST = timezone(timedelta(hours=8))
 # ---------------------------------------------------------------------------
 
 
+def _query_log_paths(target: Path) -> list[Path]:
+    """把入参解析成「要读的 query.log 文件列表」。
+
+    - **目录**入参 ⇒ 读该目录下的全部 `query.log*.jsonl`（按日切分 + 旧单文件）；
+      若该目录是**中枢根**（含 `.sync/state`），则走 `tools.mcp_audit.query_log_files`。
+    - **文件**入参 ⇒ 只读该文件（保持旧调用契约）。
+    """
+    if not target.is_dir():
+        # 文件入参（可能不存在）⇒ 交由调用方判定 not found
+        return [target]
+    if (target / ".sync" / "state").is_dir():
+        try:
+            from tools.mcp_audit import query_log_files
+
+            return list(query_log_files(target))
+        except ImportError:  # pragma: no cover - 极端环境退化为手工 glob
+            pass
+    return sorted(target.glob("query.log*.jsonl"))
+
+
 def detect_knowledge_gaps(query_log_path: Path, *, window_hours: int = 24) -> dict:
-    """分析 query.log.jsonl，统计当日未命中卡片的查询，识别知识缺口。"""
-    if not query_log_path.exists():
+    """分析 query.log，统计窗口内未命中卡片的查询，识别知识缺口。
+
+    ⚠️ 2026-11-21 修（**读侧口径漂移**，体检 D2）：原实现只读旧单文件
+    `.sync/state/query.log.jsonl`，而写侧自 2026-09-07 起已按日切分
+    ⇒ 该文件最后写入停在 2026-11-12 ⇒ 知识缺口**恒空**（真实近 7 天有 25 次检索）。
+
+    修法：入参支持**目录**（中枢根或 state 目录）⇒ 读全部按日切分日志；
+    仍支持单文件入参（旧调用契约不变）。判据阈值未放宽。
+    """
+    target = Path(query_log_path)
+    logs = _query_log_paths(target)
+    # 「日志不存在」判定（保持旧契约）：
+    # - 入参是**文件**（含不存在的路径）⇒ 不存在就报 log not found；
+    # - 入参是**目录**⇒ 该目录下没有任何日志文件才算 not found。
+    no_logs = not any(Path(f).is_file() for f in logs) if target.is_dir() else not target.exists()
+    if no_logs:
         return {
             "total": 0,
             "miss": 0,
@@ -49,32 +83,35 @@ def detect_knowledge_gaps(query_log_path: Path, *, window_hours: int = 24) -> di
     miss_queries: dict[str, int] = {}
 
     try:
-        with open(query_log_path, encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                ts = entry.get("ts", 0)
-                if isinstance(ts, (int, float)):
-                    entry_time = datetime.fromtimestamp(ts, tz=timezone.utc)
-                else:
-                    continue
-                if entry_time < cutoff:
-                    continue
-                action = entry.get("action", "")
-                if action not in ("search", "retrieve"):
-                    continue
-                total += 1
-                hit_count = entry.get("hit_count", 0)
-                if hit_count == 0:
-                    miss += 1
-                    q = (entry.get("query") or "").strip()
-                    if q:
-                        miss_queries[q] = miss_queries.get(q, 0) + 1
+        for log_file in logs:
+            if not log_file.is_file():
+                continue
+            with open(log_file, encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        entry = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    ts = entry.get("ts", 0)
+                    if isinstance(ts, (int, float)):
+                        entry_time = datetime.fromtimestamp(ts, tz=timezone.utc)
+                    else:
+                        continue
+                    if entry_time < cutoff:
+                        continue
+                    action = entry.get("action", "")
+                    if action not in ("search", "retrieve"):
+                        continue
+                    total += 1
+                    hit_count = entry.get("hit_count", 0)
+                    if hit_count == 0:
+                        miss += 1
+                        q = (entry.get("query") or "").strip()
+                        if q:
+                            miss_queries[q] = miss_queries.get(q, 0) + 1
     except Exception as exc:
         return {
             "total": total,
@@ -454,7 +491,7 @@ def main() -> int:
     data["_6panel"] = _load_6panel(hub_root)
 
     # 知识缺口检测（改进三）
-    gap = detect_knowledge_gaps(hub_root / ".sync/state/query.log.jsonl")
+    gap = detect_knowledge_gaps(hub_root)  # 传中枢根 ⇒ 读全部按日切分日志（2026-11-21 修 D2）
     data["_gap"] = gap  # 注入到 data 供 format_report 使用
 
     if args.json_lines:

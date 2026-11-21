@@ -51,19 +51,33 @@ def _norm(query: str) -> str:
 
 
 def load_records(root: Path) -> list[dict]:
-    """读取 query.log.jsonl，容忍残行，不存在返回空。"""
-    log = Path(root) / LOG
-    if not log.exists():
-        return []
+    """读取全部 query.log（按日切分 + 旧单文件），容忍残行。
+
+    ⚠️ 2026-11-21 修（**读侧口径漂移**，体检 D4 同根因）：原实现只读旧单文件
+    `.sync/state/query.log.jsonl`（写侧 2026-09-07 起已按日切分，最后写入停在 2026-11-12）
+    ⇒ 回归 canary 候选集**恒空**（不报错，只是取不到真实查询 ⇒ 更隐蔽）。
+    改用 `tools.mcp_audit.query_log_files(root)`。
+    """
+    try:
+        from tools.mcp_audit import query_log_files
+
+        files = query_log_files(root)
+    except ImportError:  # pragma: no cover - 极端环境退化为旧单文件
+        files = [Path(root) / LOG]
+
     out = []
-    for line in log.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
+    for log in files:
+        log = Path(log)
+        if not log.exists():
             continue
-        try:
-            out.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue
+        for line in log.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
     return out
 
 

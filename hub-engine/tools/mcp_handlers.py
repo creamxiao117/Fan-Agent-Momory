@@ -1,5 +1,6 @@
 """MCP 工具处理函数：search/get/index/bootstrap/ingest_candidate（纯函数，便于单测）"""
 
+import contextlib
 import html
 import json
 import re
@@ -133,7 +134,7 @@ def hub_search(
     )
     # A2 命中复用累积：命中卡 reuse_count += 1（按日节流；失败静默，不影响检索返回）
     if hits:
-        record_reuse(root, [h["rel_path"] for h in hits])
+        record_reuse(root, [h["rel_path"] for h in hits], platform=platform)
     return {
         "ok": True,
         "query": query,
@@ -167,15 +168,29 @@ def _save_reuse_state(root: Path, state: dict) -> None:
 
 
 def _bump_reuse(path: Path) -> bool:
-    """只改 frontmatter 的 reuse_count 行 +1，尽量保持其余字节不变（最小 diff）。
+    """只改 frontmatter 的 reuse_count 行 +1，**保持其余字节不变**（最小 diff）。
 
     无 frontmatter / 无 reuse_count 行 / 读取失败返回 False（不计次）。
+
+    ⚠️ 2026-11-21 修（体检 **D6-c**：行尾漂移）。
+    原实现用 `read_text()` + `write_text()`：
+    - `read_text()` 走**通用换行翻译**（CRLF → LF）⇒ 读进来的文本已丢失原行尾；
+    - `write_text()` 写出时按 `os.linesep`（Windows = CRLF）转换 ⇒ **LF 卡被转成 CRLF**。
+
+    实测：一张 LF 卡（6658 字节 / 116 行）经一次 `_bump_reuse` 后变成 6774 字节 / 全 CRLF，
+    差额 116 字节 **恰等于行数** ⇒ 逐字节对上。
+    ⇒ 违反中枢行尾纪律（`.md` = UTF-8 无 BOM + **LF**），且与本函数 docstring
+    承诺的「保持其余字节不变」**自相矛盾**（存量已有 89 张纯 CRLF 卡）。
+
+    修法：用 `newline=""` 读写 ⇒ **不做任何换行翻译**，原行尾原样保留。
     """
     try:
-        text = path.read_text(encoding="utf-8")
+        # newline="" ⇒ 关闭通用换行翻译，保留原始行尾（\n / \r\n 原样）
+        with open(path, encoding="utf-8", newline="") as fh:
+            text = fh.read()
     except OSError:
         return False
-    m = re.match(r"(?s)^(---\n.*?)(\n---\n)", text)
+    m = re.match(r"(?s)^(---\r?\n.*?)(\r?\n---\r?\n)", text)
     if not m:
         return False
     fm_block = m.group(1)
@@ -189,23 +204,34 @@ def _bump_reuse(path: Path) -> bool:
     if new_fm == fm_block:
         return True
     try:
-        path.write_text(text.replace(fm_block, new_fm, 1), encoding="utf-8")
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text.replace(fm_block, new_fm, 1))
     except OSError:
         return False
     return True
 
 
-def record_reuse(root: Path, rel_paths: list[str]) -> dict:
+def record_reuse(root: Path, rel_paths: list[str], platform: str = "unknown") -> dict:
     """A2 命中复用累积：命中卡 reuse_count 元数据 += 1，把"被用到"变为可观测权重。
 
     - 只对仍存在、非 archived、且 frontmatter 含 reuse_count 字段的卡计数；
     - 按日节流：同卡同本地日只计 1 次（状态落 .sync/state/reuse_daily.json，git-ignored）；
     - 写入置于单写者锁内；锁被占用或缺锁时静默跳过，写回失败不影响检索返回。
-    返回 {counted, dup_skipped, archived_skipped}。
+
+    ⚠️ 2026-11-21 修（体检 **D5**，用户拍板方案①「口径归一」）：
+    复用事件原先**只**落 `reuse_daily.json`，**从不写 query.log**
+    ⇒ 消费侧 `status.py` / `metrics_daily.py` 统计的 `action=="reuse"`
+    永远是 0 ⇒ **`reuse_ops` 恒 0**（实测：全历史 469 条日志 action=="reuse" 计数 = 0）
+    ⇒ 两套账本各记各的，「复用」这个行为**不可观测**。
+
+    修法：计数成功时**补写一条 `action="reuse"` 的 query.log 记录**，
+    与消费侧现有语义（`action=="reuse"` 的记录条数 = 复用次数）**完全对齐**，
+    消费侧代码无需改动。审计写入 best-effort：失败静默，绝不影响检索返回。
     """
     today = today_iso()
     state = _load_reuse_state(root)
     counted = dup = arc = 0
+    reused_paths: list[str] = []
     try:
         from sync import _WriteLock
     except ImportError:  # pragma: no cover - 极端环境退化为无锁
@@ -226,9 +252,28 @@ def record_reuse(root: Path, rel_paths: list[str]) -> dict:
                 if _bump_reuse(p):
                     state[rp] = today
                     counted += 1
+                    reused_paths.append(rp)
             _save_reuse_state(root, state)
     except RuntimeError:
         pass  # 写锁已被占用，静默跳过本次写回
+
+    # D5 方案①：把复用事件补写进 query.log，使 `reuse_ops` 口径与真实行为归一。
+    # best-effort：写失败不影响检索返回（复用计数本身已落盘）。
+    if counted > 0:
+        # best-effort：审计写失败不得阻断业务（复用计数本身已落盘）
+        with contextlib.suppress(Exception):
+            append_query_log(
+                root,
+                {
+                    "audit_id": audit_id(),
+                    "action": "reuse",
+                    "platform": platform,
+                    "ok": True,
+                    "hit_paths": reused_paths,
+                    "counted": counted,
+                },
+            )
+
     return {"counted": counted, "dup_skipped": dup, "archived_skipped": arc}
 
 

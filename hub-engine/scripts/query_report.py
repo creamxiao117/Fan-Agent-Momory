@@ -35,14 +35,38 @@ DEGRADED_RATIO = 0.2
 
 
 def load_records(root: Path) -> list[dict]:
-    log = Path(root) / LOG
-    if not log.exists():
-        return []
+    """读全部 query.log（按日切分 + 旧单文件），**容忍残行**。
+
+    ⚠️ 2026-11-21 修（**读侧口径漂移 + 坏行崩溃**，体检 D4）：
+    ① 原实现只读旧单文件（写侧 2026-09-07 起已按日切分）⇒ 平台维度报表恒空；
+    ② 原实现用 `json.loads(line)` 且**未捕获 JSONDecodeError**
+    ⇒ legacy 日志第 9 行是两条 JSON 粘连（trae 时代写入时未换行）
+    ⇒ `python -m scripts.query_report` 直接 **exit 1 崩溃**。
+       姊妹脚本 `missing_query` / `real_query_regression` 都有 `except` 容错，唯独此漏了。
+
+    修法：改用 `tools.mcp_audit.query_log_files(root)`（glob 全部日志 + 兼容旧格式）
+    并补 `except json.JSONDecodeError: continue`（坏行跳过，不吞整行）。
+    """
+    try:
+        from tools.mcp_audit import query_log_files
+
+        files = query_log_files(root)
+    except ImportError:  # pragma: no cover - 极端环境退化为旧单文件
+        files = [Path(root) / LOG]
+
     out = []
-    for line in log.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line:
-            out.append(json.loads(line))
+    for log in files:
+        log = Path(log)
+        if not log.exists():
+            continue
+        for line in log.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue  # 容忍残行（粘连/截断），不影响分析
     return out
 
 
