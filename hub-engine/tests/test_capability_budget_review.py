@@ -24,7 +24,18 @@ workbuddy（3150）与 mavis（21）拿同一把尺子 ⇒ 常年超标 ⇒ 噪�
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+# 实现侧口径：CST = timezone(timedelta(hours=8))；窗口判据是**字符串比较** `ts >= cut_s`
+# ⇒ 夹具时间戳必须用**相对当前时刻**，否则一旦日期漂出窗口即整窗失效（时间炸弹）。
+_CST = timezone(timedelta(hours=8))
+
+
+def _recent_ts(days_ago: float = 1.0) -> str:
+    """相对当前时刻的 ISO 时间戳（默认 1 天前，稳在 14 天窗口内）。"""
+    return (datetime.now(_CST) - timedelta(days=days_ago)).isoformat()
+
 
 import pytest
 import yaml
@@ -436,7 +447,7 @@ class TestBiweeklyIdleDemotion:
         (state / "query.log-2026-11-12.jsonl").write_text(
             json.dumps(
                 {
-                    "ts": "2026-11-12T08:00:00+08:00",
+                    "ts": _recent_ts(1.0),  # 必须在窗口内，否则判据空转
                     "platform": "pi",
                     "hit_paths": ["experience/some-card.md"],
                 }
@@ -444,8 +455,10 @@ class TestBiweeklyIdleDemotion:
             + "\n",
             encoding="utf-8",
         )
-        # 卡片名与能力名**不同** ⇒ 不该进 used
         usage = m._usage_evidence_window(tmp_path, days=14)
+        # ① 正向对照：证明该记录**确在窗口内被读到**（否则本测试空转，见下）
+        assert "pi" in usage["observed_platforms"], "记录未进入窗口 ⇒ 本测试空转（命名空间判据实际未被检验）"
+        # ② 卡片名与能力名**不同** ⇒ 不该进 used
         assert "some-card" not in usage["used"], "卡片名被当成了能力使用（命名空间混用）"
 
     def test_window_is_fourteen_days(self, tmp_path: Path) -> None:
@@ -456,7 +469,7 @@ class TestBiweeklyIdleDemotion:
         (state / "capability_events.jsonl").write_text(
             json.dumps(
                 {
-                    "ts": "2026-11-12T08:00:00+08:00",
+                    "ts": _recent_ts(1.0),  # 相对时刻，禁写死日期
                     "platform": "pi",
                     "name": "recent-skill",
                 }
@@ -466,7 +479,8 @@ class TestBiweeklyIdleDemotion:
         )
         usage = m._usage_evidence_window(tmp_path, days=14)
         assert usage["window_days"] == 14
-        assert "recent-skill" in usage["used"]
+        # 事件必须在窗口内（相对时间戳保证）⇒ 断言有效
+        assert "recent-skill" in usage["used"], f"窗口内事件未计入 used（时间戳格式须为 CST ISO）: {usage}"
 
     def test_monthly_is_subcommand_not_new_module(self) -> None:
         """月度体检**不是新模块** —— 它是 `capability_reconcile` 的子命令。

@@ -182,9 +182,22 @@ def _is_deletion_note(text: str, ref: str) -> bool:
 
 
 def _ever_deleted_cards() -> set[str]:
-    """本仓 git 历史上**曾被删除**的卡名（含重命名源）—— 判"悬空引用"的判据。"""
+    r"""本仓 git 历史上**曾被删除**的卡名（含重命名源）—— 判"悬空引用"的判据。
+
+    ⚠️ 2026-12-07 修（**判据假红**）：原实现用 `--diff-filter=AD`。
+    `A` = **Added（新增）** ⇒ 只要某卡**曾被新增过**（几乎所有卡都满足），就进了
+    "已删除"集合 ⇒ **"只新增、从未删除"的卡被误判为悬空引用**。
+
+    实测证据（2026-12-07）：
+      - `gh-hkuds-cli-anything-...`：仅在 `.sync/drafts/hermes_draft/candidates/` 下
+        **新增过**，`--diff-filter=D` 查无记录 ⇒ 从未删除，但被报成 P1 悬空指针。
+      - `gh-deterministic-machines-...`：确有 `D` 记录（`R070` 改名源）⇒ 真悬空。
+
+    修法：只取 `D`（删除）与 `R`（重命名源）；`--name-status` 让 `R` 行可解析
+    （`R070 old new` → 取 **old**）。
+    """
     r = subprocess.run(
-        ["git", "-C", str(HUB), "log", "--all", "--diff-filter=AD", "--name-only", "--pretty=format:"],
+        ["git", "-C", str(HUB), "log", "--all", "--diff-filter=DR", "--name-status", "--pretty=format:"],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -192,8 +205,17 @@ def _ever_deleted_cards() -> set[str]:
     out: set[str] = set()
     for line in (r.stdout or "").splitlines():
         line = line.strip()
-        if line.endswith(".md") and "/" in line:
-            out.add(Path(line).stem)
+        if not line or "\t" not in line:
+            continue
+        parts = line.split("\t")
+        status = parts[0]
+        # D<score>\t<path>  →  parts[1]
+        # R<score>\t<old>\t<new>  →  parts[1] 是**旧路径**（已不存在）⇒ 取它
+        if not status or status[0] not in ("D", "R"):
+            continue
+        path = parts[1] if len(parts) > 1 else ""
+        if path.endswith(".md") and "/" in path:
+            out.add(Path(path).stem)
     return out
 
 

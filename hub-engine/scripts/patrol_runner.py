@@ -201,6 +201,62 @@ def _apply_gate_health(snapshot: dict, steps: list[StepResult]) -> None:
     scores["gate_health"] = gate_health
     scores["overall"] = round(overall, 1)
     snapshot["gate_detail"] = {s.name: s.status for s in gate_steps}
+    _append_gate_alerts(snapshot, gate_steps)
+
+
+def _append_gate_alerts(snapshot: dict, gate_steps: list[StepResult]) -> None:
+    """门禁结果**必须同时进告警通道**（2026-12-07 F1）。
+
+    ## 为什么（实测缺口）
+
+    2026-11-21 的 R37-c 补了第 10 步「读侧口径一致性」，但**门禁红了仍不告警**：
+    12-01 ~ 12-07 连续 7 天 `audit`/`tests` fail、`overall` 100→88，
+    而快照 `alerts` 里只有 1 条 info（`pending_confirmation`）。
+
+    根因：`collect_snapshot_alerts()` 跑在 `snapshot` 步内，此时 `gate_detail`
+    **尚未产生**（`_apply_gate_health` 是巡检跑完后才回填的）⇒ 告警采集永远看不到
+    门禁结果。这比「门禁看不见缺陷」更危险 —— 缺陷被看见了，但**没人被通知**。
+
+    ## 判据
+
+    - 步 status == `fail` ⇒ **critical**（门禁判红是阻断级）
+    - 步 status == `warn` ⇒ **warning**
+    - 已存在同 rule 的告警 ⇒ 不重复追加（幂等）
+
+    只看 `gate_steps`（`skip` 已被 `_apply_gate_health` 排除）⇒ 环境缺失不误报。
+    """
+    alerts = snapshot.setdefault("alerts", [])
+    if not isinstance(alerts, list):
+        alerts = []
+        snapshot["alerts"] = alerts
+
+    have = {str(a.get("rule")) for a in alerts if isinstance(a, dict)}
+    failed = [s for s in gate_steps if s.status == "fail"]
+    warned = [s for s in gate_steps if s.status == "warn"]
+
+    if failed and "gate_failed" not in have:
+        alerts.append(
+            {
+                "level": "critical",
+                "rule": "gate_failed",
+                "message": (
+                    f"门禁判红 {len(failed)} 步："
+                    + "、".join(f"{s.name}({s.stage})" for s in failed)
+                    + " ｜ "
+                    + "；".join(f"{s.name}: {str(s.output)[:120]}" for s in failed[:3])
+                ),
+                "suggestion": "查看 retro/daily-<今日>.md 的 gate_detail 定位红步并修复",
+            }
+        )
+    if warned and "gate_warned" not in have:
+        alerts.append(
+            {
+                "level": "warning",
+                "rule": "gate_warned",
+                "message": (f"门禁告警 {len(warned)} 步：" + "、".join(f"{s.name}({s.stage})" for s in warned)),
+                "suggestion": "warn 不阻断退出码，但需人工确认是否可接受",
+            }
+        )
 
 
 def run_patrol(root: Path, *, dry_run: bool = False, skip_if_exists: bool = False, **_deprecated) -> PatrolReport:

@@ -243,13 +243,26 @@ def test_compute_health_score_tolerates_incomplete_stats():
     assert scores["flywheel_activity"] is None, "无活动证据 ⇒ None，不冒充 0"
 
 
-def test_check_alerts_rules_and_clean_case(tmp_path):
+def test_check_alerts_rules_and_clean_case(tmp_path, monkeypatch):
+    """告警规则逻辑 —— **与环境解耦**（规则 4 探测本机 LM Studio）。
+
+    ⚠️ 2026-12-07 修（环境耦合缺陷）：规则 4 `_alert_llm_unavailable()` 直接调
+    `collect_llm_status()` 探测 `127.0.0.1:1234`。于是本测试的「干净场景」断言
+    **随本机 LM Studio 开关而翻转** ⇒ LM Studio 没开时门禁必红，且红的原因与
+    告警逻辑本身无关（同类先例：`2026-11-12-gate-selftest-env-dependent-assertion`）。
+
+    修法：monkeypatch 掉**环境探测**，只验告警规则逻辑；规则 4 自身另用
+    `test_alert_llm_unavailable_rule_is_still_enforced` 反向证明未被测没。
+    """
     hub = bootstrap(tmp_path)
     skillhub = tmp_path / "skillhub"
     skillhub.mkdir()
     card_stats = {"total": 5, "by_status": {"active": 5}, "by_type": {"rule": 5}}
     flywheel_stats = {"run": 1}
     activity = {"available": True, "score": 100.0}
+
+    # 环境解耦：LM Studio 视为可用 ⇒ 规则 4 不参与本用例
+    monkeypatch.setattr(hh, "collect_llm_status", lambda: {"available": True})
 
     # 干净场景：无告警
     assert hh.check_alerts(hub, skillhub, card_stats, {"total": 0}, flywheel_stats) == []
@@ -263,6 +276,25 @@ def test_check_alerts_rules_and_clean_case(tmp_path):
     assert alerts, "旧日志应触发『连续无产物』类告警"
     assert {"level", "rule", "message"} <= set(alerts[0])
     assert activity["score"] == 100.0  # 形参 activity 不参与，仅确保调用签名兼容
+
+
+def test_alert_llm_unavailable_rule_is_still_enforced(tmp_path, monkeypatch):
+    """反向证明：规则 4（LM Studio 不可用 → critical）**未被环境解耦改掉**。
+
+    配套 `test_check_alerts_rules_and_clean_case`：那条把 LLM 探测 patch 成可用以
+    避免环境耦合；本条把它 patch 成**不可用** ⇒ 必须仍出 critical 告警。
+    ⇒ 两条一起锁住「规则在、但门禁不自伤」。
+    """
+    hub = bootstrap(tmp_path)
+    skillhub = tmp_path / "skillhub"
+    skillhub.mkdir()
+    card_stats = {"total": 5, "by_status": {"active": 5}, "by_type": {"rule": 5}}
+
+    monkeypatch.setattr(hh, "collect_llm_status", lambda: {"available": False, "last_error": "探测失败（测试桩）"})
+    alerts = hh.check_alerts(hub, skillhub, card_stats, {"total": 0}, {"run": 1})
+    llm = [a for a in alerts if a.get("rule") == "ollama_unavailable"]
+    assert llm, f"LM Studio 不可用必须出 ollama_unavailable 告警，实得: {alerts}"
+    assert llm[0]["level"] == "critical", "规则 4 是唯一阻断级（critical）"
 
 
 # ---------------------------------------------------------------------------
