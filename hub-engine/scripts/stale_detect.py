@@ -15,6 +15,9 @@ from pathlib import Path
 import yaml
 
 DEFAULT_DAYS_STALE = 90  # 90 天未更新 + 0 复用 = stale
+# 衰减/退役候选的默认窗口（只报不删）：2026-12-15 用户裁定 60 天
+# （180 天太宽松→0 候选；45 天太激进→把编码铁律等有价值卡也卷进去）。
+ARCHIVE_CANDIDATE_DAYS = 60
 
 
 def _parse_updated(value) -> dt.date | None:
@@ -134,7 +137,7 @@ def _read_frontmatter(f: Path) -> dict | None:
         return None
 
 
-def detect_archive_candidates(hub_root: Path, *, days: int = 180) -> list[dict]:
+def detect_archive_candidates(hub_root: Path, *, days: int = ARCHIVE_CANDIDATE_DAYS) -> list[dict]:
     """衰减/退役候选（2026-12-15）：长期未复用 + 无入站链接 ⇒ 建议退役（**只报不删**）。
 
     全部满足才入选：
@@ -199,15 +202,16 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="双仓 stale 检测")
     ap.add_argument("--hub-root", required=True)
     ap.add_argument("--skillhub-root", default=None)
-    ap.add_argument("--days", type=int, default=DEFAULT_DAYS_STALE)
+    ap.add_argument("--days", type=int, default=None, help="窗口天数（缺省：stale 90 / 衰减候选 60）")
     ap.add_argument("--archive-candidates", action="store_true", help="列出衰减/退役候选（不含 rules）")
     ap.add_argument("--write-report", action="store_true", help="写入 .sync/state/archive_candidates.json")
     ap.add_argument("--apply-archive", action="store_true", help="把候选实际归档（调 tools.tidy.archive）")
     args = ap.parse_args()
 
     if args.archive_candidates or args.write_report or args.apply_archive:
-        cands = detect_archive_candidates(Path(args.hub_root), days=max(args.days, 1))
-        print(f"衰减/退役候选：{len(cands)} 张（阈值 {args.days} 天未更新 + reuse_count=0 + 未被命中 + 无入站链接）")
+        win = args.days if args.days is not None else ARCHIVE_CANDIDATE_DAYS
+        cands = detect_archive_candidates(Path(args.hub_root), days=max(win, 1))
+        print(f"衰减/退役候选：{len(cands)} 张（阈值 {win} 天未更新 + reuse_count=0 + 未被命中 + 无入站链接）")
         for c in cands[:10]:
             print(f"  - {c['rel_path']} (updated={c['updated']}, age={c['age_days']}d)")
         if len(cands) > 10:
@@ -235,8 +239,12 @@ def main() -> int:
         if not args.skillhub_root:
             return 0
 
-    cards = detect_stale_cards(Path(args.hub_root), days=args.days)
-    skills = detect_stale_skills(Path(args.skillhub_root), days=args.days) if args.skillhub_root else []
+    cards = detect_stale_cards(Path(args.hub_root), days=args.days if args.days is not None else DEFAULT_DAYS_STALE)
+    skills = (
+        detect_stale_skills(Path(args.skillhub_root), days=args.days if args.days is not None else DEFAULT_DAYS_STALE)
+        if args.skillhub_root
+        else []
+    )
 
     print(f"Stale 卡片：{len(cards)} 张")
     for c in cards[:5]:
