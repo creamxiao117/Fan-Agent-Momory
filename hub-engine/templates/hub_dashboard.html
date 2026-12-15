@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>记忆中枢 · 健康看板</title>
+<style>
+  :root{
+    --bg:#0e1116; --bg2:#151a22; --card:#1a212b; --card2:#202936;
+    --line:#2a3441; --ink:#e6edf3; --muted:#93a1b1; --soft:#6b7a8c;
+    --accent:#4f9cf9; --accent2:#7c5cff; --ok:#3fb950; --warn:#d29922; --crit:#f85149;
+    --ok-bg:rgba(63,185,80,.14); --warn-bg:rgba(210,153,34,.16); --crit-bg:rgba(248,81,73,.15);
+    --radius:14px; --mono:ui-monospace,SFMono-Regular,Consolas,"Cascadia Mono",monospace;
+    --sans:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+  }
+  [data-theme="light"]{
+    --bg:#f3f5f8; --bg2:#ffffff; --card:#ffffff; --card2:#f7f9fc;
+    --line:#e2e8f0; --ink:#0f1c2e; --muted:#546274; --soft:#7b8a9c;
+    --accent:#1f6feb; --accent2:#6b4df6; --ok:#1a7f37; --warn:#9a6700; --crit:#cf222e;
+    --ok-bg:rgba(26,127,55,.12); --warn-bg:rgba(154,103,0,.12); --crit-bg:rgba(207,34,46,.10);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.5;padding-bottom:60px}
+  .wrap{max-width:1180px;margin:0 auto;padding:22px 20px}
+  header{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end;justify-content:space-between;margin-bottom:18px}
+  h1{font-size:22px;font-weight:650;letter-spacing:.2px}
+  .sub{color:var(--muted);font-size:12.5px;margin-top:3px}
+  .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  button{font-family:inherit;font-size:13px;color:var(--ink);background:var(--card);border:1px solid var(--line);
+         padding:7px 13px;border-radius:9px;cursor:pointer;transition:.15s}
+  button:hover{border-color:var(--accent);color:var(--accent)}
+  button.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));border:none;color:#fff}
+  button.primary:hover{filter:brightness(1.1);color:#fff}
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:12px;margin-bottom:16px}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px}
+  .kpi .lab{font-size:11.5px;letter-spacing:.08em;color:var(--soft);text-transform:uppercase}
+  .kpi .val{font-size:28px;font-weight:650;font-family:var(--mono);margin-top:4px;line-height:1.1}
+  .kpi .hint{font-size:12px;color:var(--muted);margin-top:3px}
+  .pill{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;padding:2px 9px;border-radius:999px;font-weight:600}
+  .pill.ok{background:var(--ok-bg);color:var(--ok)} .pill.warn{background:var(--warn-bg);color:var(--warn)}
+  .pill.crit{background:var(--crit-bg);color:var(--crit)} .pill.mut{background:var(--card2);color:var(--muted);border:1px solid var(--line)}
+  nav.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px;border-bottom:1px solid var(--line);padding-bottom:10px}
+  nav.tabs button{border-radius:8px 8px 0 0;background:transparent;border-color:transparent}
+  nav.tabs button.on{background:var(--card);border-color:var(--line);color:var(--accent)}
+  section.panel{display:none} section.panel.on{display:block}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
+  @media(max-width:840px){.grid2{grid-template-columns:1fr}}
+  .box{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;margin-bottom:14px}
+  .box h2{font-size:14.5px;font-weight:620;margin-bottom:10px;display:flex;align-items:center;gap:8px}
+  .box h2 .cnt{font-family:var(--mono);color:var(--muted);font-size:12px}
+  .bar{height:8px;border-radius:6px;background:var(--card2);overflow:hidden;margin-top:8px}
+  .bar>i{display:block;height:100%;border-radius:6px;background:linear-gradient(90deg,var(--accent),var(--accent2))}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--soft);font-weight:600;font-size:12px;letter-spacing:.03em;white-space:nowrap}
+  tr:last-child td{border-bottom:none}
+  .mono{font-family:var(--mono);font-size:12.5px}
+  .muted{color:var(--muted)} .soft{color:var(--soft)}
+  .plat{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;cursor:pointer}
+  .plat .top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .plat .name{font-weight:650;font-size:15px}
+  .plat .det{display:none;margin-top:10px;border-top:1px dashed var(--line);padding-top:10px}
+  .plat.open .det{display:block}
+  .chips{display:flex;flex-wrap:wrap;gap:6px}
+  .chip{font-size:12px;padding:3px 9px;border-radius:8px;background:var(--card2);border:1px solid var(--line);font-family:var(--mono)}
+  .chip b{color:var(--ok)} .chip.bad b{color:var(--crit)}
+  pre{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow:auto;
+      font-family:var(--mono);font-size:12px;line-height:1.55;max-height:380px;white-space:pre-wrap;word-break:break-word}
+  .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(20px);background:var(--card2);
+         border:1px solid var(--accent);border-radius:10px;padding:10px 16px;font-size:13px;opacity:0;transition:.25s;pointer-events:none;z-index:9}
+  .toast.on{opacity:1;transform:translateX(-50%)}
+  .alert{border-left:3px solid var(--warn);background:var(--warn-bg);padding:10px 14px;border-radius:8px;margin-bottom:8px;font-size:13px}
+  .alert.critical{border-color:var(--crit);background:var(--crit-bg)}
+  .alert.info{border-color:var(--accent);background:var(--card2)}
+  .flex{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .ring{--p:0;width:74px;height:74px;border-radius:50%;display:grid;place-items:center;
+        background:conic-gradient(var(--accent) calc(var(--p)*1%), var(--card2) 0)}
+  .ring>span{width:58px;height:58px;border-radius:50%;background:var(--card);display:grid;place-items:center;
+             font-family:var(--mono);font-weight:650;font-size:16px}
+  input[type=search]{background:var(--card2);border:1px solid var(--line);color:var(--ink);border-radius:9px;
+        padding:7px 12px;font-size:13px;font-family:inherit;min-width:200px}
+  input[type=search]:focus{outline:1px solid var(--accent)}
+  code.k{background:var(--card2);border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-family:var(--mono);font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>记忆中枢 · 健康看板</h1>
+      <div class="sub" id="subline">加载中…</div>
+    </div>
+    <div class="toolbar">
+      <button class="primary" id="btnRefresh" title="快捷键 R">⟳ 刷新</button>
+      <button id="btnTheme" title="切换明暗">◐ 主题</button>
+    </div>
+  </header>
+
+  <div class="kpis" id="kpis"></div>
+  <div id="alertWrap"></div>
+
+  <nav class="tabs" id="tabs">
+    <button data-t="overview" class="on">总览</button>
+    <button data-t="platforms">平台健康</button>
+    <button data-t="quality">质量体检</button>
+    <button data-t="queues">队列与存货</button>
+    <button data-t="llm">本地 LLM</button>
+    <button data-t="logs">日志</button>
+  </nav>
+
+  <section class="panel on" id="panel-overview">
+    <div class="grid2">
+      <div class="box"><h2>健康分构成</h2><div id="scoreBox"></div></div>
+      <div class="box"><h2>飞轮活动（近 N 天）</h2><div id="flywheelBox"></div></div>
+    </div>
+    <div class="box"><h2>趋势（metrics.jsonl）</h2><div id="trendBox"></div></div>
+  </section>
+
+  <section class="panel" id="panel-platforms">
+    <div class="flex" style="margin-bottom:10px"><input type="search" id="platSearch" placeholder="过滤平台 / 检查项…"></div>
+    <div class="grid3" id="platBox"></div>
+  </section>
+
+  <section class="panel" id="panel-quality">
+    <div class="box"><h2>体检项</h2><div id="lintBox"></div></div>
+  </section>
+
+  <section class="panel" id="panel-queues">
+    <div class="box"><h2>队列</h2><div id="queueBox"></div></div>
+    <div class="box"><h2>待人工 / 存笔</h2><div id="candBox"></div></div>
+  </section>
+
+  <section class="panel" id="panel-llm">
+    <div class="box"><h2>本地 LLM 与路由</h2><div id="llmBox"></div></div>
+  </section>
+
+  <section class="panel" id="panel-logs">
+    <div class="box"><h2>最近周检（qwen4 生成）</h2><pre id="weeklyBox">—</pre></div>
+    <div class="box"><h2>retro/log.md 尾部</h2><pre id="logBox">—</pre></div>
+  </section>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const DATA = /*__DATA__*/null;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+/* ---------- 主题 ---------- */
+const savedTheme = localStorage.getItem('hub-theme');
+if (savedTheme) document.documentElement.dataset.theme = savedTheme;
+$('btnTheme').onclick = () => {
+  const cur = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = cur;
+  localStorage.setItem('hub-theme', cur);
+};
+
+/* ---------- 刷新 ---------- */
+function toast(msg){ const t = $('toast'); t.textContent = msg; t.classList.add('on'); setTimeout(()=>t.classList.remove('on'), 2600); }
+$('btnRefresh').onclick = () => {
+  if (location.protocol.startsWith('http')) { location.reload(); return; }
+  toast('文件模式：命令行重跑 python -m scripts.hub_health --serve 或 --html');
+};
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'r' || e.key === 'R') { if (!/input|textarea/i.test(document.activeElement.tagName)) $('btnRefresh').click(); }
+});
+if (location.protocol.startsWith('http')) setInterval(() => location.reload(), 60000);
+
+/* ---------- tabs ---------- */
+$('tabs').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-t]'); if (!b) return;
+  document.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('section.panel').forEach(p => p.classList.toggle('on', p.id === 'panel-' + b.dataset.t));
+});
+
+/* ---------- 渲染 ---------- */
+function pillClass(n){ return n === 0 ? 'ok' : (n <= 2 ? 'warn' : 'crit'); }
+function render(){
+  const d = DATA || {};
+  $('subline').textContent = `生成于 ${d.generated_at || '—'} · 中枢 ${d.hub_root || '—'}${d.mode ? ' · 模式 ' + d.mode : ''}`;
+
+  /* KPI */
+  const hs = d.health_scores || {};
+  const cards = d.card_stats || {};
+  const plats = d.platforms || [];
+  const green = plats.filter(p => p.status === 'GREEN').length;
+  const llm = d.llm_status || {};
+  const lint = d.lint || {};
+  const q = d.queues || {};
+  const kpis = [
+    {lab:'总体健康分', val: hs.overall == null ? '—' : hs.overall, hint: d.verdict || '', cls: (hs.overall ?? 0) >= 80 ? 'ok' : (hs.overall ?? 0) >= 60 ? 'warn' : 'crit'},
+    {lab:'平台在线', val: `${green}/${plats.length}`, hint: 'GREEN 计数', cls: green === plats.length ? 'ok' : 'warn'},
+    {lab:'卡片总数', val: cards.total ?? '—', hint: `active ${(cards.by_status||{}).active ?? '—'}`, cls: ''},
+    {lab:'本地 LLM', val: llm.available ? '在线' : '离线', hint: (d.model_main || llm.url || ''), cls: llm.available ? 'ok' : 'crit'},
+    {lab:'体检异常', val: Object.values(lint).filter(v => typeof v === 'number').reduce((a,b)=>a+b,0), hint: 'lint 各项合计', cls: ''},
+    {lab:'待处理队列', val: (q.drafts_total ?? 0) + (q.pending ?? 0) + (q.conflicts ?? 0), hint: `草稿 ${q.drafts_total ?? 0} · pending ${q.pending ?? 0} · 冲突 ${q.conflicts ?? 0}`, cls: ''},
+  ];
+  $('kpis').innerHTML = kpis.map(k => `
+    <div class="kpi">
+      <div class="lab">${esc(k.lab)}</div>
+      <div class="val">${esc(k.val)}</div>
+      <div class="hint">${k.cls ? `<span class="pill ${k.cls}">${esc(k.hint)}</span>` : esc(k.hint)}</div>
+    </div>`).join('');
+
+  /* alerts */
+  const alerts = d.alerts || [];
+  $('alertWrap').innerHTML = alerts.length ? alerts.map(a => `
+    <div class="alert ${esc(a.level||'')}"><b>${esc(a.rule||'')}</b> · ${esc(a.message||'')}${a.suggestion ? ` <code class="k">${esc(a.suggestion)}</code>` : ''}</div>`).join('')
+    : `<div class="alert info">✅ 无告警</div>`;
+
+  /* scores */
+  const rings = Number(hs.overall ?? 0);
+  $('scoreBox').innerHTML = `
+    <div class="flex" style="align-items:center;gap:18px">
+      <div class="ring" style="--p:${rings}"><span>${hs.overall ?? '—'}</span></div>
+      <div style="flex:1;min-width:200px">
+        ${[['卡片健康度', hs.card_health], ['技能健康度', hs.skill_health], ['飞轮活跃度', hs.flywheel_activity], ['本地 LLM', hs.llm_health]].map(([k,v]) => `
+          <div style="margin-bottom:8px"><div class="flex" style="justify-content:space-between"><span class="muted">${k}</span><span class="mono">${v ?? '—'}</span></div>
+          <div class="bar"><i style="width:${Number(v ?? 0)}%"></i></div></div>`).join('')}
+      </div>
+    </div>`;
+
+  /* flywheel */
+  const fw = d.flywheel_activity || {};
+  const fs = d.flywheel_stats || {};
+  $('flywheelBox').innerHTML = `
+    <div class="chips" style="margin-bottom:10px">
+      <span class="chip">score <b>${fw.score ?? '—'}</b></span>
+      <span class="chip">last_run <b>${esc(fw.last_run_date || '—')}</b></span>
+      <span class="chip">runs_in_window <b>${fw.runs_in_window ?? 0}</b></span>
+    </div>
+    <table><tbody>${Object.entries(fs).map(([k,v]) => `<tr><td class="muted">${esc(k)}</td><td class="mono">${esc(v)}</td></tr>`).join('') || '<tr><td class="muted">—</td></tr>'}</tbody></table>`;
+
+  /* trend */
+  const tr = d.trend || [];
+  if (tr.length > 1) {
+    const w = 560, h = 90, pts1 = [], pts2 = [];
+    const maxc = Math.max(...tr.map(t => t.total_cards || 0), 1);
+    tr.forEach((t, i) => {
+      const x = (i / (tr.length - 1)) * w;
+      pts1.push(`${x.toFixed(1)},${(h - (t.total_cards || 0) / maxc * h).toFixed(1)}`);
+      pts2.push(`${x.toFixed(1)},${(h - (t.vector_rows || 0) / maxc * h).toFixed(1)}`);
+    });
+    $('trendBox').innerHTML = `
+      <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:110px;overflow:visible">
+        <polyline fill="none" stroke="var(--accent)" stroke-width="2" points="${pts1.join(' ')}"/>
+        <polyline fill="none" stroke="var(--accent2)" stroke-width="2" points="${pts2.join(' ')}"/>
+      </svg>
+      <div class="flex muted" style="margin-top:6px;font-size:12px">
+        <span>━━ 卡片总数 ${tr[tr.length-1].total_cards}</span><span>━━ 向量行数 ${tr[tr.length-1].vector_rows}</span>
+        <span>区间 ${esc(tr[0].date)} → ${esc(tr[tr.length-1].date)}</span>
+      </div>`;
+  } else {
+    $('trendBox').innerHTML = '<span class="muted">暂无趋势数据（.sync/state/metrics.jsonl）</span>';
+  }
+
+  /* platforms */
+  function renderPlats(filter = '') {
+    const f = filter.trim().toLowerCase();
+    $('platBox').innerHTML = plats.filter(p => !f || JSON.stringify(p).toLowerCase().includes(f)).map(p => `
+      <div class="plat" data-p="${esc(p.platform)}">
+        <div class="top">
+          <div><span class="name">${esc(p.platform)}</span> <span class="muted" style="font-size:12px">${esc(p.type)}</span></div>
+          <span class="pill ${p.status === 'GREEN' ? 'ok' : p.status === 'YELLOW' ? 'warn' : 'crit'}">${esc(p.status)}</span>
+        </div>
+        <div class="muted" style="font-size:12px;margin-top:4px">${(p.issues||[]).length ? esc(p.issues[0]) : '无问题'}</div>
+        <div class="det">
+          <table><tbody>
+            ${Object.entries(p.checks || {}).map(([k,v]) => `<tr><td class="soft">${esc(k)}</td><td class="mono">${esc(v)}</td></tr>`).join('')}
+            ${(p.issues||[]).map(i => `<tr><td colspan="2" class="crit" style="color:var(--crit)">${esc(i)}</td></tr>`).join('')}
+          </tbody></table>
+        </div>
+      </div>`).join('') || '<span class="muted">无匹配平台</span>';
+  }
+  renderPlats();
+  $('platSearch').oninput = (e) => renderPlats(e.target.value);
+  $('platBox').addEventListener('click', (e) => { const c = e.target.closest('.plat'); if (c) c.classList.toggle('open'); });
+
+  /* lint */
+  const lintDesc = {
+    orphans: '孤儿页（无入站链接）', ghosts: 'INDEX 幽灵条目', stale: '陈旧卡（>180 天）', invalid: '无效卡片',
+    schema_drift: 'frontmatter 漂移', type_dir_mismatch: 'type↔目录不一致',
+    platform_memory_residue: '平台记忆残留（旧全文/废止口径）', platform_memory_ratchet: '平台记忆体量棘轮超限'
+  };
+  $('lintBox').innerHTML = `<table><tbody>${Object.entries(lint).map(([k,v]) => `
+    <tr><td>${esc(lintDesc[k] || k)} <span class="soft mono">${esc(k)}</span></td>
+        <td style="text-align:right"><span class="pill ${v === 0 ? 'ok' : v <= 2 ? 'warn' : 'crit'}">${esc(v)}</span></td></tr>`).join('')}</tbody></table>`;
+
+  /* queues */
+  $('queueBox').innerHTML = `
+    <div class="chips" style="margin-bottom:10px">
+      ${Object.entries(q.drafts || {}).map(([k,v]) => `<span class="chip ${v ? 'bad' : ''}">${esc(k)} 草稿 <b>${v}</b></span>`).join('') || '<span class="muted">无草稿目录</span>'}
+    </div>
+    <table><tbody>
+      <tr><td>pending（rule 待确认）</td><td class="mono" style="text-align:right">${q.pending ?? 0}</td></tr>
+      <tr><td>conflicts（冲突区待终审）</td><td class="mono" style="text-align:right">${q.conflicts ?? 0}</td></tr>
+      <tr><td>archive_candidates（衰减候选）</td><td class="mono" style="text-align:right">${q.archive_candidates ?? '—'}</td></tr>
+      <tr><td>reuse 账本待聚合</td><td class="mono" style="text-align:right">${q.reuse_pending ?? '—'}</td></tr>
+    </tbody></table>`;
+
+  /* candidates */
+  const cand = d.candidates || {};
+  $('candBox').innerHTML = `<pre>${esc(JSON.stringify(cand, null, 2))}</pre>`;
+
+  /* llm */
+  $('llmBox').innerHTML = `
+    <div class="chips" style="margin-bottom:10px">
+      <span class="chip">在线 <b>${llm.available ? '是' : '否'}</b></span>
+      <span class="chip">端点 <b>${esc(llm.url || '—')}</b></span>
+      <span class="chip">主模型 <b>${esc(d.model_main || '—')}</b></span>
+      <span class="chip">响应 <b>${esc(llm.response_time_ms ?? '—')} ms</b></span>
+      <span class="chip">embed <b>${esc(d.embed_model || '—')}</b></span>
+    </div>
+    <table><tbody>
+      ${Object.entries(d.llm_models || {}).map(([k,v]) => `<tr><td class="soft">${esc(k)}</td><td class="mono">${esc(v)}</td></tr>`).join('')}
+      <tr><td class="soft">routing</td><td class="mono">${esc(JSON.stringify((d.llm_routing || {})))}</td></tr>
+      <tr><td class="soft">embed dim</td><td class="mono">${esc(d.embed_dim ?? '—')}</td></tr>
+    </tbody></table>`;
+
+  /* logs */
+  $('weeklyBox').textContent = d.weekly_review || '（尚无 system/run/weekly-health-review.md）';
+  $('logBox').textContent = (d.retro_tail || []).join('\n') || '—';
+}
+render();
+</script>
+</body>
+</html>

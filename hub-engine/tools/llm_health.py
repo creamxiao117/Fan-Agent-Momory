@@ -365,6 +365,127 @@ def ensure_llm_service(
     return False
 
 
+def _local_chat_cfg() -> dict:
+    """读单源配置的 `local_chat` 段（读不到返 {}）。"""
+    try:
+        from common.config import load_engine_config
+
+        lc = (load_engine_config() or {}).get("local_chat")
+        return lc if isinstance(lc, dict) else {}
+    except Exception:
+        return {}
+
+
+def _local_llm_base(local_cfg: dict) -> str:
+    """从 `local_chat.url` 推出健康探针基址（http://h:p）。"""
+    url = str(local_cfg.get("url") or "").strip()
+    if "/v1/" in url:
+        return url.rsplit("/v1/", 1)[0]
+    return url.rstrip("/") if url else "http://127.0.0.1:1234"
+
+
+# 避免短时间内反复拉起（拉起失败后 60s 内不重试）
+_ensure_attempt: dict[str, float] = {}
+
+
+def ensure_local_llm(
+    *,
+    timeout: float | None = None,
+    poll: float = 5.0,
+    start_cmd: list[str] | None = None,
+    log_path: Path | None = None,
+    force: bool = False,
+) -> dict:
+    """确保本地 LLM 在线；不在线则按配置 `local_chat.autostart` 拉起并等就绪。
+
+    2026-12-15 用户裁定：**去重任务 / 每周健康检查开始前先查状态，没启动就把服务起来**。
+    本机现役 = Strata（8080，qwen4-35b-a3b）；首次加载 23GB 权重约 4~6 分钟 ⇒ 默认 timeout 420s。
+
+    返回 `{"ready": bool, "started": bool, "waited": float, "base": str, "message": str}`；
+    未配置 autostart 且端点离线 ⇒ ready=False（不抛错，由调用方降级）。
+    """
+    import tempfile
+    import time as _time
+
+    local_cfg = _local_chat_cfg()
+    base = _local_llm_base(local_cfg)
+    checker = LLMHealthChecker.get_instance(base)
+    checker.reset_cooldown()
+    if checker.is_available():
+        return {"ready": True, "started": False, "waited": 0.0, "base": base, "message": f"本地 LLM 已在线: {base}"}
+
+    auto = local_cfg.get("autostart") if isinstance(local_cfg.get("autostart"), dict) else {}
+    cmd: list[str] | None = start_cmd
+    if cmd is None:
+        command = str(auto.get("command") or "").strip()
+        if auto.get("enabled") and command:
+            cmd = [command, *[str(a) for a in (auto.get("args") or [])]]
+    if not cmd:
+        return {
+            "ready": False,
+            "started": False,
+            "waited": 0.0,
+            "base": base,
+            "message": f"本地 LLM 不在线（{base}），且未配置 local_chat.autostart ⇒ 无法自动拉起",
+        }
+
+    now = _time.time()
+    if not force and now - _ensure_attempt.get(base, 0.0) < 60.0:
+        return {
+            "ready": False,
+            "started": False,
+            "waited": 0.0,
+            "base": base,
+            "message": f"本地 LLM 不在线（{base}）；60s 内已尝试拉起过，不重复拉起",
+        }
+    _ensure_attempt[base] = now
+
+    import subprocess
+    import sys
+
+    lp = log_path or (Path(tempfile.gettempdir()) / "hub-local-llm-autostart.log")
+    flags = 0
+    if sys.platform == "win32":
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    try:
+        with open(lp, "ab") as lf:
+            subprocess.Popen(  # 配置驱动的本地服务拉起（非用户输入拼接）
+                cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL, creationflags=flags, close_fds=True
+            )
+    except OSError as e:
+        return {
+            "ready": False,
+            "started": False,
+            "waited": 0.0,
+            "base": base,
+            "message": f"拉起命令执行失败: {cmd} err={e}",
+        }
+
+    wait = float(timeout if timeout is not None else auto.get("ready_timeout", 420))
+    t0 = _time.time()
+    print(f"[llm_ensure] 本地 LLM 不在线（{base}）⇒ 已拉起，等就绪（最长 {wait:.0f}s）: {' '.join(cmd[:2])} …")
+    while _time.time() - t0 < wait:
+        _time.sleep(poll)
+        checker.reset_cooldown()  # 绕开 30s 失败冷却，允许即时复测
+        if checker.is_available():
+            waited = _time.time() - t0
+            print(f"[llm_ensure] 本地 LLM 已就绪（{base}，等待 {waited:.0f}s）")
+            return {
+                "ready": True,
+                "started": True,
+                "waited": round(waited, 1),
+                "base": base,
+                "message": f"已拉起并就绪: {base}（{waited:.0f}s）",
+            }
+    return {
+        "ready": False,
+        "started": True,
+        "waited": round(_time.time() - t0, 1),
+        "base": base,
+        "message": f"已拉起但 {wait:.0f}s 内未就绪（日志: {lp}）",
+    }
+
+
 if __name__ == "__main__":
     # 自测
     checker = LLMHealthChecker()

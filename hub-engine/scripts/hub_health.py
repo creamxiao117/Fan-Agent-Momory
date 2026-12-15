@@ -445,7 +445,7 @@ def _alert_active_zero_reuse(skill_stats: dict, hub_root: Path, skillhub_root: P
 
 
 def _alert_llm_unavailable() -> list[dict]:
-    """规则 4：本地 LLM（LM Studio）不可用 → critical（唯一阻断级告警）。"""
+    """规则 4：本地 LLM 不可用 → critical（唯一阻断级告警）。"""
     llm_status = collect_llm_status()
     if llm_status.get("available", True):
         return []
@@ -453,8 +453,8 @@ def _alert_llm_unavailable() -> list[dict]:
         {
             "level": "critical",
             "rule": "ollama_unavailable",
-            "message": f"本地 LLM 服务不可用 (LM Studio): {llm_status.get('last_error', '未知错误')}",
-            "suggestion": "检查 LM Studio 是否在运行，确认 API 端口 1234",
+            "message": f"本地 LLM 服务不可用: {llm_status.get('last_error', '未知错误')}",
+            "suggestion": "检查本地 LLM（Strata :8080）是否在运行；去重/周检会自动 ensure_local_llm 拉起",
         }
     ]
 
@@ -486,10 +486,286 @@ def check_alerts(
     return alerts
 
 
+def _dash_lint(hub_root: Path) -> dict:
+    try:
+        from tools.lint import lint as _lint
+
+        rep = _lint(hub_root)
+    except Exception:
+        return {}
+    return {
+        "orphans": len(rep.get("orphans") or []),
+        "ghosts": len(rep.get("ghosts") or []),
+        "stale": len(rep.get("stale") or []),
+        "invalid": int(rep.get("invalid") or 0),
+        "schema_drift": len(rep.get("schema_drift") or []),
+        "type_dir_mismatch": len(rep.get("type_dir_mismatch") or []),
+        "platform_memory_residue": len(rep.get("platform_memory_residue") or []),
+        "platform_memory_ratchet": len(rep.get("platform_memory_ratchet") or []),
+    }
+
+
+def _dash_platforms(hub_root: Path) -> list:
+    try:
+        from scripts.platform_healthcheck import run_healthcheck
+
+        return run_healthcheck(hub_root)
+    except Exception:
+        return []
+
+
+def _dash_queues(hub_root: Path) -> dict:
+    try:
+        state = hub_root / ".sync" / "state"
+        drafts: dict[str, int] = {}
+        ddir = hub_root / ".sync" / "drafts"
+        if ddir.is_dir():
+            for sub in sorted(ddir.iterdir()):
+                if sub.is_dir():
+                    drafts[sub.name.replace("_draft", "")] = len(list(sub.glob("*.md")))
+        pend = hub_root / ".sync" / "pending"
+        conf = hub_root / ".sync" / "conflicts"
+        arch_n = None
+        cand_files = sorted(state.glob("archive_candidates*.json"))
+        if cand_files:
+            try:
+                arch_n = len(json.loads(cand_files[-1].read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                arch_n = None
+        reuse_pending = 0
+        rc = state / "reuse_counts.json"
+        if rc.is_file():
+            try:
+                reuse_pending = len(json.loads(rc.read_text(encoding="utf-8")) or {})
+            except (OSError, ValueError):
+                reuse_pending = 0
+        return {
+            "drafts": drafts,
+            "drafts_total": sum(drafts.values()),
+            "pending": len(list(pend.glob("*.md"))) if pend.is_dir() else 0,
+            "conflicts": len(list(conf.glob("*.md"))) if conf.is_dir() else 0,
+            "archive_candidates": arch_n,
+            "reuse_pending": reuse_pending,
+        }
+    except Exception:
+        return {}
+
+
+def _dash_llm(hub_root: Path, llm_status: dict) -> dict:
+    out: dict = {}
+    try:
+        from common.config import load_engine_config
+
+        cfg = load_engine_config() or {}
+        emb = cfg.get("embed") or {}
+        out["llm_routing"] = cfg.get("llm_routing") or {}
+        out["embed_model"] = str(emb.get("model") or "")
+        out["embed_dim"] = emb.get("dim")
+        out["model_main"] = str(((cfg.get("local_chat") or {}).get("model")) or "")
+        models: dict[str, str] = {}
+        if llm_status.get("available"):
+            for m in (llm_status.get("models") or [])[:6]:
+                models[str(m)] = "served"
+        vdb = hub_root / ".sync" / "vector.db"
+        if vdb.is_file():
+            import sqlite3
+
+            con = sqlite3.connect(str(vdb))
+            try:
+                meta = dict(con.execute("select key, value from db_meta").fetchall())
+                rows = con.execute("select count(*) from docs").fetchone()[0]
+            finally:
+                con.close()
+            models["vector.db"] = f"{meta.get('embed_model', '?')} · dim={meta.get('embed_dim', '?')} · rows={rows}"
+            out["vector"] = {"rows": rows, **meta}
+        out["llm_models"] = models
+    except Exception:
+        pass
+    return out
+
+
+def _dash_trend_logs(hub_root: Path) -> dict:
+    out: dict = {}
+    try:
+        mp = hub_root / ".sync" / "state" / "metrics.jsonl"
+        if mp.is_file():
+            lines = [ln for ln in mp.read_text(encoding="utf-8").splitlines() if ln.strip()][-14:]
+            out["trend"] = [json.loads(ln) for ln in lines]
+    except Exception:
+        out["trend"] = []
+    try:
+        lg = hub_root / "retro" / "log.md"
+        if lg.is_file():
+            out["retro_tail"] = [ln for ln in lg.read_text(encoding="utf-8").splitlines() if ln.strip()][-20:]
+        wr = hub_root / "system" / "run" / "weekly-health-review.md"
+        if wr.is_file():
+            out["weekly_review"] = wr.read_text(encoding="utf-8")[:6000]
+    except Exception:
+        pass
+    return out
+
+
+def collect_dashboard_data(hub_root: Path, skillhub_root: Path | None = None, days: int = 7) -> dict:
+    """看板数据采集（2026-12-15 升级）：在原有飞轮健康度之上补全「能看出问题」的面。
+
+    分区：health_scores / alerts / card_stats / skill_stats / flywheel / llm / lint /
+    platforms（统一健康检查）/ queues（草稿·pending·conflicts）/ vector /
+    trend（metrics.jsonl 尾部）/ retro_tail / weekly_review。
+    每个分区独立 try：**单项采集失败不得拖垮整张看板**（宁缺不假）。
+    """
+    hub_root = Path(hub_root)
+    data: dict = {
+        "generated_at": datetime.now(tz=timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S +0800"),
+        "hub_root": str(hub_root),
+        "period_days": days,
+    }
+    card_stats = collect_card_stats(hub_root)
+    try:
+        skill_stats = collect_skill_stats(Path(skillhub_root)) if skillhub_root else {}
+    except Exception:
+        skill_stats = {}
+    flywheel_stats = count_scripts_run(hub_root / ".sync" / "logs", days=days)
+    llm_status = collect_llm_status()
+    flywheel_activity = collect_flywheel_activity(hub_root, days=days)
+    scores = compute_health_score(card_stats, skill_stats, flywheel_stats, llm_status, flywheel_activity)
+    try:
+        alerts = (
+            check_alerts(hub_root, Path(skillhub_root), card_stats, skill_stats, flywheel_stats)
+            if skillhub_root
+            else []
+        )
+    except Exception:
+        alerts = []
+    # 看板只嵌**瘦身版**统计（原始 card_stats/skill_stats 带全量条目列表 ⇒ 单份数据就 130KB+）
+    card_slim = {k: card_stats.get(k) for k in ("total", "by_status", "by_type")}
+    skill_slim: dict = {k: skill_stats.get(k) for k in ("total", "by_status")}
+    if skill_stats.get("skills"):
+        skill_slim["skills"] = [
+            {"name": s.get("name"), "status": s.get("status"), "reuse_count": s.get("reuse_count", 0)}
+            for s in skill_stats["skills"][:30]
+        ]
+    data.update(
+        health_scores=scores,
+        card_stats=card_slim,
+        skill_stats=skill_slim,
+        flywheel_stats=flywheel_stats,
+        flywheel_activity=flywheel_activity,
+        llm_status=llm_status,
+        alerts=alerts,
+        lint=_dash_lint(hub_root),
+        platforms=_dash_platforms(hub_root),
+        queues=_dash_queues(hub_root),
+    )
+    data.update(_dash_llm(hub_root, llm_status))
+    data.update(_dash_trend_logs(hub_root))
+    return data
+
+
+def render_dashboard_html(data: dict) -> str:
+    """把数据嵌入自包含 HTML 模板（无外网依赖，双击可开；`--serve` 时可点刷新）。"""
+    tpl = Path(__file__).resolve().parents[1] / "templates" / "hub_dashboard.html"
+    html = tpl.read_text(encoding="utf-8")
+    payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    return html.replace("/*__DATA__*/null", payload, 1)
+
+
+def _weekly_prompt(data: dict) -> str:
+    """周检提示词：只给实测数据，要求结论 + 行动项（中文，不编造）。"""
+    compact = {
+        "健康分": data.get("health_scores"),
+        "告警": data.get("alerts"),
+        "卡片": {k: (data.get("card_stats") or {}).get(k) for k in ("total", "by_status", "by_type")},
+        "体检": data.get("lint"),
+        "平台": [
+            {"platform": p.get("platform"), "status": p.get("status"), "issues": p.get("issues")}
+            for p in (data.get("platforms") or [])
+        ],
+        "队列": data.get("queues"),
+        "本地LLM": {
+            "available": (data.get("llm_status") or {}).get("available"),
+            "model": data.get("model_main"),
+            "routing": data.get("llm_routing"),
+            "embed": [data.get("embed_model"), data.get("embed_dim")],
+        },
+        "向量库": data.get("vector"),
+    }
+    return (
+        "你是统一记忆中枢（跨平台 AI 记忆库）的周检助手。根据下面的实测数据，用中文写一份简明周检报告。\n"
+        "要求：\n"
+        "1. 第一行给「总评」：健康 / 需关注 / 需修复（选一个），并用一句话说明理由。\n"
+        "2. 列 3~5 条结论（只根据数据，数据不足就直说数据不足，不得编造）。\n"
+        "3. 列 0~3 条优先行动项，每条带具体命令或文件名。\n"
+        "4. 直接输出 Markdown，不要寒暄。\n\n"
+        "## 实测数据\n"
+        f"```json\n{json.dumps(compact, ensure_ascii=False, indent=1)}\n```\n"
+    )
+
+
+def run_weekly_review(
+    hub_root: Path, skillhub_root: Path | None = None, *, difficulty: str = "hard", write: bool = True
+) -> dict:
+    """每周健康检查交给本地 qwen4（2026-12-15 用户裁定）：先 ensure 本地 LLM → 采数 → 让模型写周检报告。"""
+    from tools.llm_health import ensure_local_llm
+
+    ens = ensure_local_llm()
+    data = collect_dashboard_data(hub_root, skillhub_root)
+    prompt = _weekly_prompt(data)
+    text = ""
+    err = ""
+    try:
+        from engine import smart_chat
+
+        text = smart_chat(prompt, hub_root, difficulty=difficulty)
+    except Exception as exc:  # noqa: BLE001 - 周检失败要如实落盘，不静默
+        err = f"{type(exc).__name__}: {exc}"
+    head = (
+        f"# 中枢周检报告（{datetime.now(tz=timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M')}）\n\n"
+        f"> 生成：本地 qwen4（`llm_routing.{difficulty}` 推理档）· ensure：{ens.get('message', '')}\n\n"
+    )
+    body = text.strip() if text.strip() else f"（本地 LLM 未产出；err={err}）"
+    # 模型自带的顶层 H1 去掉（否则与上方标题双 H1 ⇒ markdownlint MD025）
+    _lines = body.splitlines()
+    if _lines and _lines[0].startswith("# "):
+        body = "\n".join(_lines[1:]).lstrip() or body
+    md = head + body + "\n"
+    out = Path(hub_root) / "system" / "run" / "weekly-health-review.md"
+    if write:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(md, encoding="utf-8")
+    return {"path": str(out), "chars": len(body), "err": err, "ensure": ens["message"], "text": body}
+
+
+def serve_dashboard(hub_root: Path, skillhub_root: Path | None, port: int = 8899) -> None:
+    """本地看板服务：每次请求重新采数（所以页面上的刷新按钮拿得到最新值）。"""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class _H(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - http.server 约定
+            data = collect_dashboard_data(hub_root, skillhub_root)
+            if self.path.startswith("/api/data"):
+                body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                ctype = "application/json; charset=utf-8"
+            else:
+                body = render_dashboard_html(data).encode("utf-8")
+                ctype = "text/html; charset=utf-8"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):  # 静默访问日志
+            return
+
+    print(f"看板已启动: http://127.0.0.1:{port}/   （Ctrl+C 退出；刷新按钮 = 重新采数）")
+    ThreadingHTTPServer(("127.0.0.1", port), _H).serve_forever()
+
+
 def main():
-    parser = argparse.ArgumentParser(description="飞轮健康度数据采集")
+    parser = argparse.ArgumentParser(description="飞轮健康度数据采集 + 看板渲染 + 周检")
     parser.add_argument("--hub-root", required=True, help="记忆中枢根目录")
-    parser.add_argument("--skillhub-root", required=True, help="SkillHub 根目录")
+    parser.add_argument("--skillhub-root", default=None, help="SkillHub 根目录（可选，缺则跳过技能统计）")
     parser.add_argument("--output", help="输出 JSON 文件路径")
     parser.add_argument("--days", type=int, default=7, help="统计天数")
     parser.add_argument("--alert", action="store_true", help="运行自监控告警检查")
@@ -499,15 +775,44 @@ def main():
         action="store_true",
         help="输出 dashboard 专用格式（hub_health 顶层结构）",
     )
+    parser.add_argument(
+        "--html",
+        nargs="?",
+        const=str(Path("__DEFAULT__")),
+        default=None,
+        help="渲染交互看板 HTML（缺省写到 <hub>/../hub-health.html）",
+    )
+    parser.add_argument("--serve", type=int, default=None, help="启动本地看板服务（每次请求重新采数）")
+    parser.add_argument("--weekly-review", action="store_true", help="让本地 qwen4 生成周检报告（先 ensure LLM）")
     args = parser.parse_args()
 
     hub_root = Path(args.hub_root).resolve()
-    skillhub_root = Path(args.skillhub_root).resolve()
+    skillhub_root = Path(args.skillhub_root).resolve() if args.skillhub_root else None
     log_dir = hub_root / ".sync" / "logs"
+
+    # ── 看板服务（阻塞，不先跑下面的 JSON 采集）──
+    if args.serve is not None:
+        serve_dashboard(hub_root, skillhub_root, port=args.serve)
+        return 0
+
+    # ── 周检（qwen4）：先 ensure 本地 LLM，再采数→出报告（同时刷新看板）──
+    if args.weekly_review:
+        res = run_weekly_review(hub_root, skillhub_root)
+        print(f"周检已写: {res['path']}（{res['chars']} 字符，ensure: {res['ensure']}）")
+        print(res["text"][:2000])
+
+    # ── 交互看板 HTML ──
+    if args.html is not None:
+        data = collect_dashboard_data(hub_root, skillhub_root, days=args.days)
+        out_html = hub_root.parent / "hub-health.html" if args.html == str(Path("__DEFAULT__")) else Path(args.html)
+        out_html.write_text(render_dashboard_html(data), encoding="utf-8")
+        print(f"看板已写: {out_html}")
+        if not args.output and not args.alert and not args.weekly_review:
+            return 0
 
     # 采集各项数据
     card_stats = collect_card_stats(hub_root)
-    skill_stats = collect_skill_stats(skillhub_root)
+    skill_stats = collect_skill_stats(skillhub_root) if skillhub_root else {}
     flywheel_stats = count_scripts_run(log_dir, days=args.days)
     llm_status = collect_llm_status()
     flywheel_activity = collect_flywheel_activity(hub_root, days=args.days)

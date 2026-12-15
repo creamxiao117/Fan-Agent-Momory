@@ -20,6 +20,16 @@ def cmd_ingest(args) -> int:
 
     cfg = load_engine_config()
     batch_model = str(cfg.get("batch_model", "") or "").strip()
+    if batch_model:
+        # 2026-12-15 用户裁定：去重任务开始前先查本地 LLM 状态，没启动就拉起来再干活。
+        # （本机现役 = Strata :8080 qwen4-35b-a3b；首次加载约 4~6 分钟）
+        try:
+            from tools.llm_health import ensure_local_llm
+
+            ens = ensure_local_llm()
+            print(f"[llm_ensure] {ens['message']}")
+        except Exception as exc:  # noqa: BLE001 - 拉起失败不得阻断 ingest（会退化为冲突区人工）
+            print(f"[llm_ensure] 跳过（{type(exc).__name__}: {exc}）")
     chat_fn = (lambda prompt, root: smart_chat(prompt, root)) if batch_model else chat
     stat = ingest(
         Path(args.root),
