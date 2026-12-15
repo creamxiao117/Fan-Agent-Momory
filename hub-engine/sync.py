@@ -958,6 +958,16 @@ def ingest(root: Path, platform: str, chat_fn=None, strict_lint: bool = False) -
                 else:
                     _promote_or_conflict_draft(root, platform, p, card, stat)
                 p.unlink()
+            # 2026-12-15：复用计数账本（.sync/state/reuse_counts.json）折叠进卡 frontmatter。
+            # 检索路径只记账本、不改卡 ⇒ 由 ingest 收尾统一聚合（已在写锁内）。
+            try:
+                from tools.mcp_handlers import apply_reuse_counts
+
+                _agg = apply_reuse_counts(root, lock=False)
+                if _agg.get("applied"):
+                    stat["reuse_applied"] = _agg
+            except Exception:  # pragma: no cover - 聚合失败不得阻断 ingest
+                pass
             # 2026-10-09：INDEX 必须先同步再提交（否则提交被 l0 渲染门禁阻断，见本函数 docstring）
             changed = stat["moved_names"] + stat["promoted_names"]
             if changed:

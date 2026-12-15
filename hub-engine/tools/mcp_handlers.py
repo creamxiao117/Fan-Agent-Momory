@@ -132,7 +132,8 @@ def hub_search(
             "hit_count": len(hits),
         },
     )
-    # A2 命中复用累积：命中卡 reuse_count += 1（按日节流；失败静默，不影响检索返回）
+    # A2 命中复用累积：命中计数落**账本**（.sync/state/reuse_counts.json），
+    # 不再改权威区卡 frontmatter（2026-12-15 §复用计数出权威区）；按日节流；失败静默。
     if hits:
         record_reuse(root, [h["rel_path"] for h in hits], platform=platform)
     return {
@@ -145,6 +146,9 @@ def hub_search(
 
 
 REUSE_STATE = Path(".sync") / "state" / "reuse_daily.json"
+# 待聚合的复用计数账本（git-ignored，位于 .sync/state/ ⇒ 检索不再弄脏工作区）。
+# 语义：{rel_path: 待写入 frontmatter 的增量}；由 apply_reuse_counts() 折叠进卡后清零。
+REUSE_COUNTS = Path(".sync") / "state" / "reuse_counts.json"
 
 
 def _load_reuse_state(root: Path) -> dict:
@@ -167,8 +171,45 @@ def _save_reuse_state(root: Path, state: dict) -> None:
         pass
 
 
+def _load_reuse_counts(root: Path) -> dict:
+    """读取待聚合计数账本 {rel_path: 增量}；缺失/损坏返回空表。"""
+    p = root / REUSE_COUNTS
+    if not p.exists():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_reuse_counts(root: Path, counts: dict) -> None:
+    p = root / REUSE_COUNTS
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(counts, ensure_ascii=False, indent=0), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _has_reuse_field(path: Path) -> bool:
+    """卡的 frontmatter 是否带 `reuse_count:` 字段（无字段 ⇒ 不计数）。"""
+    try:
+        with open(path, encoding="utf-8", newline="") as fh:
+            head = fh.read(2000)
+    except OSError:
+        return False
+    m = re.match(r"(?s)^---\r?\n(.*?)\r?\n---\r?\n", head)
+    if not m:
+        return False
+    return re.search(r"^reuse_count:\s*\d+", m.group(1), flags=re.MULTILINE) is not None
+
+
 def _bump_reuse(path: Path) -> bool:
     """只改 frontmatter 的 reuse_count 行 +1，**保持其余字节不变**（最小 diff）。
+
+    ⚠️ 2026-12-15：本函数**不再由检索路径调用**（检索只记账本，不改卡）。
+    保留给 `apply_reuse_counts()` 聚合时使用（把账本增量折叠进 frontmatter）。
 
     无 frontmatter / 无 reuse_count 行 / 读取失败返回 False（不计次）。
 
@@ -211,12 +252,108 @@ def _bump_reuse(path: Path) -> bool:
     return True
 
 
-def record_reuse(root: Path, rel_paths: list[str], platform: str = "unknown") -> dict:
-    """A2 命中复用累积：命中卡 reuse_count 元数据 += 1，把"被用到"变为可观测权重。
+def _add_reuse(path: Path, delta: int) -> bool:
+    """把 frontmatter 的 reuse_count 加 `delta`，**保持其余字节不变**（聚合专用）。
 
+    无 frontmatter / 无 reuse_count 行 / 读取失败返回 False（不计次）。
+    行尾纪律同 `_bump_reuse`：newline="" ⇒ 不做换行翻译，LF 卡保持 LF。
+    """
+    if delta <= 0:
+        return False
+    try:
+        with open(path, encoding="utf-8", newline="") as fh:
+            text = fh.read()
+    except OSError:
+        return False
+    m = re.match(r"(?s)^(---\r?\n.*?)(\r?\n---\r?\n)", text)
+    if not m:
+        return False
+    fm_block = m.group(1)
+
+    def _inc(mo: re.Match) -> str:
+        return f"reuse_count: {int(mo.group(1)) + delta}"
+
+    new_fm, n = re.subn(r"^reuse_count:\s*(\d+)", _inc, fm_block, count=1, flags=re.MULTILINE)
+    if n == 0:
+        return False
+    if new_fm == fm_block:
+        return True
+    try:
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text.replace(fm_block, new_fm, 1))
+    except OSError:
+        return False
+    return True
+
+
+def apply_reuse_counts(root: Path, *, lock: bool = True) -> dict:
+    """把复用计数账本折叠进卡 frontmatter（维护者侧聚合，**不在检索路径**）。
+
+    - 账本 `.sync/state/reuse_counts.json` 里的增量 → 逐卡 `reuse_count += delta`；
+    - 折叠成功（或无卡可写）后清零账本；卡已不存在/已归档/无字段 ⇒ 丢弃增量。
+    - 由 `sync.ingest` 收尾调用，或 `hub reuse-aggregate --root <hub>` 单独跑。
+
+    返回 {"applied": 卡数, "delta": 总增量, "dropped": 丢弃路径数}。
+    """
+    root = Path(root)
+    counts = _load_reuse_counts(root)
+    out = {"applied": 0, "delta": 0, "dropped": 0}
+    if not counts:
+        return out
+    if lock:
+        try:
+            from sync import _WriteLock
+        except ImportError:  # pragma: no cover - 极端环境退化为无锁
+            from contextlib import nullcontext as _WriteLock
+        try:
+            with _WriteLock(root):
+                return _apply_reuse_counts_locked(root, counts)
+        except RuntimeError:
+            out["skipped"] = "lock_busy"
+            return out
+    return _apply_reuse_counts_locked(root, counts)
+
+
+def _apply_reuse_counts_locked(root: Path, counts: dict) -> dict:
+    out = {"applied": 0, "delta": 0, "dropped": 0}
+    left: dict = {}
+    for rp, delta in counts.items():
+        try:
+            delta = int(delta)
+        except (TypeError, ValueError):
+            continue
+        if delta <= 0:
+            continue
+        p = (root / rp).resolve()
+        try:
+            txt = p.read_text(encoding="utf-8")
+        except OSError:
+            out["dropped"] += 1
+            continue
+        if "status: archived" in txt:
+            out["dropped"] += 1
+            continue
+        if _add_reuse(p, delta):
+            out["applied"] += 1
+            out["delta"] += delta
+        else:
+            out["dropped"] += 1
+    _save_reuse_counts(root, left)
+    return out
+
+
+def record_reuse(root: Path, rel_paths: list[str], platform: str = "unknown") -> dict:
+    """A2 命中复用累积：命中计数**记入账本**（不再改权威区卡），把"被用到"变可观测权重。
+
+    2026-12-15 改造（§复用计数出权威区）：
+    - 原实现每次检索命中即改卡 frontmatter `reuse_count += 1` ⇒ 检索（只读动作）
+      变成**写权威区** ⇒ 工作区长期脏（实测一次检索就脏 19 张卡 + query.log），
+      强模型检索频次更高时写放大更严重，且与 §4 工作区守护 / 单写者锁反复摩擦。
+    - 现在：检索路径只写 `.sync/state/reuse_counts.json`（git-ignored 账本），
+      由 `apply_reuse_counts()` 在 ingest / 维护者聚合时折叠进 frontmatter。
     - 只对仍存在、非 archived、且 frontmatter 含 reuse_count 字段的卡计数；
     - 按日节流：同卡同本地日只计 1 次（状态落 .sync/state/reuse_daily.json，git-ignored）；
-    - 写入置于单写者锁内；锁被占用或缺锁时静默跳过，写回失败不影响检索返回。
+    - 账本写入置于单写者锁内；锁被占用或缺锁时静默跳过，写回失败不影响检索返回。
 
     ⚠️ 2026-11-21 修（体检 **D5**，用户拍板方案①「口径归一」）：
     复用事件原先**只**落 `reuse_daily.json`，**从不写 query.log**
@@ -238,6 +375,7 @@ def record_reuse(root: Path, rel_paths: list[str], platform: str = "unknown") ->
         from contextlib import nullcontext as _WriteLock
     try:
         with _WriteLock(root):
+            counts = _load_reuse_counts(root)
             for rp in rel_paths:
                 p = (root / rp).resolve()
                 try:
@@ -249,10 +387,13 @@ def record_reuse(root: Path, rel_paths: list[str], platform: str = "unknown") ->
                 if state.get(rp) == today:  # 节流：同日已计
                     dup += 1
                     continue
-                if _bump_reuse(p):
-                    state[rp] = today
-                    counted += 1
-                    reused_paths.append(rp)
+                if not _has_reuse_field(p):
+                    continue  # 无 reuse_count 字段 ⇒ 不计数
+                counts[rp] = int(counts.get(rp, 0)) + 1
+                state[rp] = today
+                counted += 1
+                reused_paths.append(rp)
+            _save_reuse_counts(root, counts)
             _save_reuse_state(root, state)
     except RuntimeError:
         pass  # 写锁已被占用，静默跳过本次写回

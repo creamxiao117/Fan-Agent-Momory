@@ -3,7 +3,10 @@ from pathlib import Path
 from scripts.bootstrap_hub import bootstrap
 from tools.mcp_audit import query_log_files
 from tools.mcp_handlers import (
+    REUSE_COUNTS,
     REUSE_STATE,
+    _load_reuse_counts,
+    apply_reuse_counts,
     hub_bootstrap,
     hub_get,
     hub_index,
@@ -154,11 +157,13 @@ def _dll(root):
 
 
 def test_search_tracks_reuse(tmp_path):
-    """hub_search 命中 → 命中卡 reuse_count 元数据 +1（A2）"""
+    """hub_search 命中 → 计数进账本（2026-12-15 起不再改卡 frontmatter）"""
     root = bootstrap(tmp_path)
     _seed(root)
     hub_search(root, "dll-lock", platform="trae")
-    assert "reuse_count: 1" in _dll(root)
+    assert _load_reuse_counts(root).get("rules/dll-lock.md") == 1
+    # 检索是只读动作 ⇒ 卡字节不变（不得弄脏权威区）
+    assert "reuse_count: 0" in _dll(root)
 
 
 def test_record_reuse_daily_throttle(tmp_path):
@@ -169,25 +174,32 @@ def test_record_reuse_daily_throttle(tmp_path):
     assert record_reuse(root, [rp])["counted"] == 1
     r2 = record_reuse(root, [rp])
     assert r2["counted"] == 0 and r2["dup_skipped"] == 1
-    assert "reuse_count: 1" in _dll(root)
+    assert _load_reuse_counts(root).get(rp) == 1
+    assert "reuse_count: 0" in _dll(root)
 
 
 def test_record_reuse_next_day_counts(tmp_path):
-    """跨日（状态记昨天）→ 再次计数 +1"""
+    """跨日（状态记昨天）→ 再次计数 +1；聚合后卡上累加"""
     import json
 
     root = bootstrap(tmp_path)
     _seed(root)
     rp = "rules/dll-lock.md"
     record_reuse(root, [rp])
-    assert "reuse_count: 1" in _dll(root)
+    assert _load_reuse_counts(root).get(rp) == 1
     # 模拟次日：把节流状态日期改成更早
     st = json.loads((root / REUSE_STATE).read_text(encoding="utf-8"))
     st[rp] = "2026-01-01"
     (root / REUSE_STATE).write_text(json.dumps(st), encoding="utf-8")
     r = record_reuse(root, [rp])
     assert r["counted"] == 1
+    assert _load_reuse_counts(root).get(rp) == 2
+    # 卡仍未被动；聚合后才入 frontmatter
+    assert "reuse_count: 0" in _dll(root)
+    agg = apply_reuse_counts(root)
+    assert agg["applied"] == 1 and agg["delta"] == 2
     assert "reuse_count: 2" in _dll(root)
+    assert _load_reuse_counts(root) == {}
 
 
 def test_record_reuse_skips_archived_and_missing_field(tmp_path):
@@ -207,7 +219,7 @@ def test_record_reuse_skips_archived_and_missing_field(tmp_path):
 
 
 def test_reuse_bump_minimal_diff(tmp_path):
-    """只改 reuse_count 行，其余字节保持不变（最小 diff）"""
+    """聚合时只改 reuse_count 行，其余字节保持不变（最小 diff）"""
     root = bootstrap(tmp_path)
     (root / "rules" / "only.md").write_text(
         "---\ntype: exp\ntags: [k, v]\nupdated: 2026-08-01\nstatus: active\nreuse_count: 3\n---\n正文 A。",
@@ -216,10 +228,27 @@ def test_reuse_bump_minimal_diff(tmp_path):
     p = root / "rules" / "only.md"
     before = p.read_text(encoding="utf-8")
     assert record_reuse(root, ["rules/only.md"])["counted"] == 1
+    apply_reuse_counts(root)
     after = p.read_text(encoding="utf-8")
     assert "reuse_count: 4" in after
     # 除 reuse_count 行外完全一致
     assert before.replace("reuse_count: 3", "reuse_count: 4") == after
+
+
+def test_apply_reuse_counts_drops_missing_card(tmp_path):
+    """账本指向的卡已不存在 / 已归档 / 无字段 ⇒ 增量丢弃，不报错"""
+    import json
+
+    root = bootstrap(tmp_path)
+    _seed(root)
+    (root / REUSE_COUNTS).parent.mkdir(parents=True, exist_ok=True)
+    (root / REUSE_COUNTS).write_text(
+        json.dumps({"rules/gone.md": 3, "rules/dll-lock.md": 1}),
+        encoding="utf-8",
+    )
+    agg = apply_reuse_counts(root)
+    assert agg["applied"] == 1 and agg["delta"] == 1 and agg["dropped"] == 1
+    assert _load_reuse_counts(root) == {}
 
 
 # ── 口径统一（2026-10-02）：task_tier 规范参数 + light 短路 ────────────

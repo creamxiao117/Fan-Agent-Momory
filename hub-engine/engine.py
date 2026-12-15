@@ -507,6 +507,22 @@ def _cmd_chat(args) -> int:
     return 0
 
 
+def _cmd_reuse_aggregate(args) -> int:
+    """把复用计数账本（.sync/state/reuse_counts.json）折叠进卡 frontmatter。
+
+    2026-12-15：检索（`hub_search` 命中）不再改权威区卡 ⇒ 只写账本；
+    由本命令或 `hub ingest` 收尾统一聚合（账本 git-ignored ⇒ 检索不再弄脏工作区）。
+    """
+    from tools.mcp_handlers import _load_reuse_counts, apply_reuse_counts
+
+    root = Path(args.root)
+    if args.dry_run:
+        print(json.dumps(_load_reuse_counts(root), ensure_ascii=False, indent=2))
+        return 0
+    print(json.dumps(apply_reuse_counts(root), ensure_ascii=False, indent=2))
+    return 0
+
+
 def _force_utf8_stdio() -> None:
     """把 stdout/stderr 钉死 UTF-8（**中枢侧根修**，不依赖客户端环境）。
 
@@ -655,6 +671,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tags", default="")
     p.add_argument("--slug", default="")
     p.set_defaults(func=cmd_draft_write)
+
+    p = sub.add_parser("reuse-aggregate", help="折叠复用计数账本到卡片 frontmatter")
+    p.add_argument("--root", required=True)
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=_cmd_reuse_aggregate)
 
     args = parser.parse_args(argv)
     return args.func(args)

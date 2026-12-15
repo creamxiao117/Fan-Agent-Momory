@@ -16,6 +16,83 @@ from common.config import HubConfig
 from common.frontmatter import Card, parse_card, today_iso, write_card
 from sync import _authority_cards, _find_duplicate, _WriteLock, append_log
 
+# ---------- 规则档位 rule_profile（2026-12-15）---------------------------------------
+# 中枢规则体系（GR-1 Todo 必绑 / ~~GR-2 复述对齐~~ / 启动门禁逐字报告 / 五型路由 /
+# T1 自我复验）是为**弱模型**（会幻觉、不按规则执行）写的补丁。强模型（GPT-6.3 Astra 等）
+# 不需要，留着只增加每轮固定 token + 行为摩擦（用户 2026-12-15 裁定：对强模型平台裁剪）。
+#
+# 档位由 `hub.config.yaml` 的 `platforms.<p>.rule_profile` 声明：
+#   strict（默认）| standard | strong
+#   · strict / standard：内联 `global-rules` 全文（现行行为，逐字不变）
+#   · strong：不内联 global-rules 全文，改内联 `STRONG_INLINE_BODY`（精简铁律）
+# 卡级声明（可选）：frontmatter 写 `profiles: [strict, standard]` ⇒ 只在这些档位推送；
+#   缺省（无字段）= 所有档位都推（向后兼容）。
+PROFILES = ("strict", "standard", "strong")
+DEFAULT_PROFILE = "strict"
+
+STRONG_INLINE_TITLE = "memory-hub-rule-profile-strong"
+STRONG_INLINE_BODY = """# 记忆中枢铁律（strong 档 · 精简）
+
+> 本平台 `rule_profile: strong`：弱模型时代的强制形式（GR-1 Todo 必绑、~~GR-2~~ 复述对齐、
+> 启动门禁逐字报告、五型路由）已按用户 2026-12-15 裁定裁剪，**不再要求输出**。
+
+- **按需查中枢**：涉及规则 / 规范 / 约定 / 经验 / 历史踩坑的任务，动手前用 `hub_search` /
+  `hub_bootstrap` 检索；命中以「引用 + 摘要」进上下文。简单问答 / 查状态无需检索。
+- **不确定就交回用户**：不得臆测，不得凭空捏造历史经验。
+- **结论回写**：可复用的结论用 `hub_ingest_candidate` 写草案区（`.sync/drafts/<平台>_draft/`）。
+- **中文交付（GR-4）**：面向用户的正文一律中文；内部推理可用英文。
+- **上下文预算（GR-3）**：占用 >65% 时先压缩再继续，不扩张读取。
+"""
+
+
+def profile_for(cfg, platform: str) -> str:
+    """读平台档位；非法值 fail-closed 抛 ValueError（不静默降级成 strict）。"""
+    meta = (getattr(cfg, "platforms", None) or {}).get(platform) or {}
+    raw = meta.get("rule_profile")
+    if raw is None:
+        return DEFAULT_PROFILE
+    val = str(raw).strip().lower()
+    if val not in PROFILES:
+        raise ValueError(f"平台 {platform} 的 rule_profile 非法：{raw!r}（须为 {' / '.join(PROFILES)}）")
+    return val
+
+
+def inline_rule_slugs(profile: str) -> set[str]:
+    """该档位下**内联全文**的规则卡 slug 集合（strong 档：空集 ⇒ 改内联精简铁律）。"""
+    return set() if profile == "strong" else {"global-rules"}
+
+
+def covered_inline_slugs(profile: str) -> set[str]:
+    """已被“内联形式”覆盖的 slug（含 strong 的精简铁律）⇒ 不进指针清单。"""
+    return inline_rule_slugs(profile) | {"global-rules"}
+
+
+def card_profiles(card_path: Path | None) -> list[str]:
+    """读卡片 frontmatter 的 `profiles:`（列表）；缺省返回空列表 = 全档位。"""
+    if card_path is None or not Path(card_path).is_file():
+        return []
+    try:
+        text = Path(card_path).read_text(encoding="utf-8")[:2000]
+    except OSError:
+        return []
+    m = re.match(r"(?s)^---\r?\n(.*?)\r?\n---\r?\n", text)
+    if not m:
+        return []
+    mm = re.search(r"^profiles:\s*(.+)$", m.group(1), flags=re.MULTILINE)
+    if not mm:
+        return []
+    raw = mm.group(1).strip().strip("[]")
+    return [x.strip().strip("'\"") for x in raw.split(",") if x.strip()]
+
+
+def card_in_profile(card, profile: str) -> bool:
+    """卡片是否允许在 `profile` 档推送（无 `profiles` 字段 ⇒ 允许）。"""
+    declared = card_profiles(getattr(card, "path", None))
+    if not declared:
+        return True
+    return profile in declared
+
+
 # 注入指令块标题标记（与 tools/inject.py 保持一致）；找不到时 Push 退化为文末追加
 _INSTRUCTION_KEY = "统一记忆中枢"
 
@@ -500,22 +577,30 @@ _KEEP_INLINE_RULES = {"global-rules"}
 _POINTER_INDEX_HEAD_MD = "## 中枢规则指针清单"
 
 
-def _pointer_index_body(cards, hub_root: Path) -> str:
+def _pointer_index_body(cards, hub_root: Path, profile: str = "strict") -> str:
     """生成**指针清单区**正文（含哨兵头 + 全部卡的指针行）。
 
     ⚠ 只列**本次推送集合**的卡 ⇒ 清单与实际落地始终一致（不会多、不会少）。
+    ⚠ `profile`（2026-12-15）：strong 档不列 `global-rules`（改内联精简铁律），
+      且跳过声明了 `profiles:` 但不包含本档位的卡。
     """
+    inlined = inline_rule_slugs(profile)
+    covered = covered_inline_slugs(profile)
+    hint = "（下列规则的**全文在中枢**⇒ 执行前用 `hub_search` / `hub_get` 按需检索，不要凭印象执行；" + (
+        " `global-rules`（GR-1~GR-4）已内联 ⇒ 直接可读）" if inlined else "上方内联的是本档精简铁律）"
+    )
     lines = [
         _POINTER_INDEX_HEAD,
-        "（下列规则的**全文在中枢**⇒ 执行前用 `hub_search` / `hub_get` 按需检索，不要凭印象执行；",
-        " `global-rules`（GR-1~GR-4）已内联 ⇒ 直接可读）",
+        hint,
         "",
     ]
     for card in cards:
         if not card.path:
             continue
-        # ⚠ `global-rules` 永远内联 ⇒ 不重复出现在清单里（避免两份口径）
-        if card.path.stem in _KEEP_INLINE_RULES:
+        # ⚠ 内联白名单（strict/standard = global-rules；strong = 无）⇒ 不重复出现在清单里
+        if card.path.stem in covered:
+            continue
+        if not card_in_profile(card, profile):
             continue
         body = _pointer_body(card, hub_root)
         if body:
@@ -665,12 +750,15 @@ def _managed_zone_content(
     old_full_slugs: set[str],
     text: str,
     titleless: bool,
+    profile: str = "strict",
 ) -> str:
     """生成**托管区**内容（哨兵 + 清单区 + 内联白名单卡）。
 
     ⚠ 托管区**完全重建**（不增量）⇒ 内容只取决于中枢当前状态 ⇒ **天然幂等**。
     ⚠ 旧全文块（`## <slug>` 形态）**不**放进托管区，而是在托管区**之外**清理
       （旧块可能在文件任意位置；放进托管区会让文件结构错乱）。
+    ⚠ `profile == "strong"` 时（2026-12-15）：不内联 `global-rules` 全文，
+      改内联 `STRONG_INLINE_BODY`（精简铁律）。
     """
     parts: list[str] = [_MANAGED_BEGIN + "\n"]
 
@@ -686,8 +774,15 @@ def _managed_zone_content(
             blk += "\n"
         parts.append(blk)
 
+    # ①' strong 档：内联“精简铁律”（替代 global-rules 全文）
+    if profile == "strong":
+        blk = _render_section(adapter, STRONG_INLINE_TITLE, STRONG_INLINE_BODY.strip())
+        if not blk.endswith("\n"):
+            blk += "\n"
+        parts.append(blk)
+
     # ② 指针清单区
-    index_body = _pointer_index_body(index_cards, hub_root)
+    index_body = _pointer_index_body(index_cards, hub_root, profile=profile)
     if index_body:
         blk = _render_section(adapter, _POINTER_INDEX_HEAD, index_body)
         if not blk.endswith("\n"):
@@ -718,6 +813,7 @@ def _plan_push_pointer(
     hub_root: Path,
     index_cards: list | None,
     titleless: bool,
+    profile: str = "strict",
 ) -> tuple[list[str], list[tuple], set[str]]:
     """指针模式的推送规划（**托管区**方案，迭代4）。
 
@@ -736,7 +832,8 @@ def _plan_push_pointer(
     if index_cards is None:
         index_cards = cards
 
-    keep_inline = [c for c in index_cards if c.path and c.path.stem in _KEEP_INLINE_RULES]
+    inlined = inline_rule_slugs(profile)
+    keep_inline = [c for c in index_cards if c.path and c.path.stem in inlined]
 
     # ① 清理**托管区之外**的旧全文块
     #    （指针模式切换前推的全文块；否则「清单区 + 旧全文」并存 ⇒ 臃肿 + 两套口径打架）
@@ -747,7 +844,7 @@ def _plan_push_pointer(
     #   `# 全局规则（GR-1 ~ GR-4）` 块）⇒ **总是**按标题形态定位；
     #   与 slug 块**重叠**的问题由后面的「区间合并」解决。
     for c in index_cards:
-        if not c.path or c.path.stem not in _KEEP_INLINE_RULES:
+        if not c.path or c.path.stem not in inlined:
             continue
         m = re.search(r"^#\s+(.+)$", c.body, re.M)
         if m:
@@ -765,7 +862,7 @@ def _plan_push_pointer(
     replacements[:] = _merge_overlapping(replacements)
 
     # ② 重建托管区（内联白名单卡 + 指针清单区）
-    zone = _managed_zone_content(adapter, index_cards, hub_root, keep_inline, slugs, text, titleless)
+    zone = _managed_zone_content(adapter, index_cards, hub_root, keep_inline, slugs, text, titleless, profile=profile)
     rng = _managed_zone_span(text)
     if rng is not None:
         lines = text.splitlines(keepends=True)
@@ -813,6 +910,7 @@ def _plan_push(
     mode: str = "full",
     hub_root: Path | None = None,
     index_cards: list | None = None,
+    profile: str = "strict",
 ) -> tuple[list[str], list[tuple[str, str]], set[str]]:
     """规划本轮推送：返回 (追加块, 原地替换对, 本轮全部指纹)，并就地累加 stat 计数。
 
@@ -831,10 +929,12 @@ def _plan_push(
         #     · 交错结构下逐块定位必然互吞（workbuddy：`## global-rules` 与
         #       `# 全局规则` 交错 ⇒ 替换互吞 ⇒ 推 3 次体量 11,556 → 12,887 → 9,157）。
         #     · 靠「猜边界」（下一个标题 / 空行）会越界吞掉别的内容（实测吞 2,364 字符）。
-        return _plan_push_pointer(adapter, cards, text, stat, hub_root, index_cards, titleless)
+        return _plan_push_pointer(adapter, cards, text, stat, hub_root, index_cards, titleless, profile=profile)
 
     for card in cards:
         if not card.path:
+            continue
+        if not card_in_profile(card, profile):
             continue
         title = card.path.stem
         body = card.body.strip()
@@ -1135,9 +1235,22 @@ def push(
     existing_bodies = {e.body.strip() for e in entries if e.body.strip()}
     existing_titles = {e.title for e in entries if e.title}
 
+    # ⚑ 规则档位（2026-12-15）：按平台声明的 rule_profile 裁剪规则注入（strict/standard/strong）
+    try:
+        profile = profile_for(cfg, platform)
+    except ValueError as exc:
+        stat["status"] = f"拒绝写入：{exc}"
+        return stat
+
     cards, not_found = _select_cards(root, only_rules, name_filter)
     if not_found:
         stat["status"] = not_found
+        return stat
+    # 卡级 `profiles:` 声明过滤（无字段 = 全档位）
+    n_before = len(cards)
+    cards = [c for c in cards if card_in_profile(c, profile)]
+    if name_filter and not cards and n_before:
+        stat["status"] = f"已跳过：卡 {name_filter} 不在本平台档位（rule_profile={profile}）"
         return stat
 
     # ⚑ 推送模式（2026-11-13）：`pointer` = 平台只收指针（省每轮固定 token）；
@@ -1155,7 +1268,7 @@ def push(
     index_cards = None
     if mode == "pointer":
         all_rules, _nf = _select_cards(root, True, None)
-        index_cards = all_rules
+        index_cards = [c for c in all_rules if card_in_profile(c, profile)]
 
     pushed_fps = set(state.get("pushed") or [])
     blocks, replacements, pushed_fps = _plan_push(
@@ -1170,6 +1283,7 @@ def push(
         mode=mode,
         hub_root=root,
         index_cards=index_cards,
+        profile=profile,
     )
 
     # ⚑ 体量闸 + 告警预算（抽成独立函数 ⇒ push() 复杂度可控，ruff C901）
