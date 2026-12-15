@@ -297,26 +297,42 @@ def _resolve_served_model(url: str, timeout: int) -> str:
     return ""
 
 
-def _post_chat(url: str, model: str, prompt: str, max_tokens: int, timeout: int) -> str:
-    """单次 OpenAI 兼容 chat 调用（失败向上抛，由调用方决定降级/自愈）。"""
+def _routing_effort(cfg: dict, tier: str | None = None) -> str | None:
+    """任务难度 → 推理档（`llm_routing.<tier>.effort`；缺失回退 `llm_routing.default.effort`）。
+
+    2026-12-15 用户裁定：本地小模型（bge-small-zh-v1.5）能胜任的活（语义检索 embedding）就它干；
+    其余本地 LLM 任务交 qwen4（Strata），**按难度选推理档**：简单任务（如去重初筛）用 low。
+    没配 `llm_routing` ⇒ 返回 None（不传 `reasoning_effort`，行为向后兼容）。
+    """
+    rt = cfg.get("llm_routing") or {}
+    node = rt.get(tier or "default") or rt.get("default") or {}
+    eff = node.get("effort") if isinstance(node, dict) else None
+    return str(eff).strip() if eff else None
+
+
+def _post_chat(url: str, model: str, prompt: str, max_tokens: int, timeout: int, effort: str | None = None) -> str:
+    """单次 OpenAI 兼容 chat 调用（失败向上抛，由调用方决定降级/自愈）。
+
+    `effort`：推理档（low/medium/high/xhigh/off）→ 写进 payload 的 `reasoning_effort`；
+    Strata（qwen4）按请求级 effort 控制思考预算（官方 `lift_reasoning_effort_arg` 口径）。
+    """
     import requests
 
-    resp = requests.post(
-        url,
-        json={
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0,
-            "stream": False,
-            "max_tokens": max_tokens,
-        },
-        timeout=timeout,
-    )
+    payload: dict = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0,
+        "stream": False,
+        "max_tokens": max_tokens,
+    }
+    if effort:
+        payload["reasoning_effort"] = effort
+    resp = requests.post(url, json=payload, timeout=timeout)
     resp.raise_for_status()
     return resp.json()["choices"][0]["message"]["content"].strip()
 
 
-def _local_chain_fallback(prompt: str, hub_root: Path) -> str:
+def _local_chain_fallback(prompt: str, hub_root: Path, effort: str | None = None) -> str:
     """本地模型降级链：LM Studio(1234) → local_chat_fallbacks（当前为空）；**无远程兜底**（OmniRoute 已移除）。
 
     逐环尝试「健康 + 调用成功」；全链失败才落到 chat()（无远程配置时即本地检索兜底）。
@@ -338,7 +354,7 @@ def _local_chain_fallback(prompt: str, hub_root: Path) -> str:
             print(f"[llm_chain] 端点模型名解析失败，跳过: {url}")
             continue
         try:
-            text = _post_chat(url, use_model, prompt, max_tokens, timeout)
+            text = _post_chat(url, use_model, prompt, max_tokens, timeout, effort=effort)
             print(f"[llm_chain] 命中本地端点: {base} (model={use_model})")
             return text
         except Exception as e:  # noqa: BLE001 - 单环失败继续降级
@@ -346,7 +362,7 @@ def _local_chain_fallback(prompt: str, hub_root: Path) -> str:
             if resolved and resolved != use_model:
                 print(f"[llm_chain] 模型 {use_model} 调用失败（{e}）→ 自愈重试动态模型 {resolved}")
                 try:
-                    text = _post_chat(url, resolved, prompt, max_tokens, timeout)
+                    text = _post_chat(url, resolved, prompt, max_tokens, timeout, effort=effort)
                     print(f"[llm_chain] 自愈命中本地端点: {base} (model={resolved})")
                     return text
                 except Exception as e2:  # noqa: BLE001
@@ -356,9 +372,12 @@ def _local_chain_fallback(prompt: str, hub_root: Path) -> str:
     return chat(prompt, hub_root, fallback=True)
 
 
-def _local_chat(prompt: str, hub_root: Path, model: str | None = None) -> str:
-    """直连本地 LLM 的统一入口 (LM Studio)，供本地默认逻辑任务使用。
-    接入 LLM 健康检测 + 弹性管道：本地 LLM 不可用时自动降级到网关。"""
+def _local_chat(prompt: str, hub_root: Path, model: str | None = None, effort: str | None = None) -> str:
+    """直连本地 LLM 的统一入口，供本地默认逻辑任务使用。
+    接入 LLM 健康检测 + 弹性管道：本地 LLM 不可用时自动降级。
+
+    `effort`（2026-12-15）：推理档（low/medium/high/…）；不传时用 `llm_routing.default.effort`。
+    """
     import requests
 
     cfg = load_engine_config()
@@ -366,6 +385,10 @@ def _local_chat(prompt: str, hub_root: Path, model: str | None = None) -> str:
     # 本地默认逻辑入口：模型绑定
     url = str(local_cfg.get("url", "http://127.0.0.1:1234/v1/chat/completions"))
     model_name = model or str(local_cfg.get("model", cfg.get("default_model", "qwen2.5-coder-1.5b-instruct")))
+    if not model_name:
+        # 空模型名 ⇒ 调用前动态解析（Strata / LM Studio 的 id 可能变）
+        model_name = _resolve_served_model(url, int(cfg.get("timeout", 30))) or model_name
+    effort = effort if effort is not None else _routing_effort(cfg, "default")
     payload = {
         "model": model_name,
         "messages": [{"role": "user", "content": prompt}],
@@ -373,6 +396,8 @@ def _local_chat(prompt: str, hub_root: Path, model: str | None = None) -> str:
         "stream": False,
         "max_tokens": int(local_cfg.get("max_tokens", 2048)),
     }
+    if effort:
+        payload["reasoning_effort"] = effort
     timeout = int(cfg.get("timeout", 30))
 
     # LLM 健康检测（本地端点，现役 LM Studio）
@@ -381,7 +406,7 @@ def _local_chat(prompt: str, hub_root: Path, model: str | None = None) -> str:
 
     if not health_checker.is_available():
         print("[llm_health] 本地端点不可用，走降级链（仅次选端点，无远程兜底）")
-        return _local_chain_fallback(prompt, hub_root)
+        return _local_chain_fallback(prompt, hub_root, effort=effort)
 
     def _do_local_http() -> str:
         resp = requests.post(url, json=payload, timeout=timeout)
@@ -399,7 +424,7 @@ def _local_chat(prompt: str, hub_root: Path, model: str | None = None) -> str:
     )
     # 添加降级：本地 LLM 调用失败时降级到网关
     pipeline.add_fallback(
-        fallback_fn=lambda: _local_chain_fallback(prompt, hub_root),
+        fallback_fn=lambda: _local_chain_fallback(prompt, hub_root, effort=effort),
         on_fallback=lambda evt: print(f"[resilience/local_chat] 本地失败 → 降级链: {evt.detail}"),
     )
     return pipeline.build().execute(_do_local_http)
@@ -425,13 +450,16 @@ def _decision_quality(text: str) -> tuple[float, dict]:
     return round(score, 3), parsed
 
 
-def smart_chat(prompt: str, hub_root: str | Path) -> str:
+def smart_chat(prompt: str, hub_root: str | Path, difficulty: str | None = None) -> str:
     """本地优先 + 量化升级的统一逻辑任务入口。
 
-    接入 LLM 健康检测：本地 LLM 不可用时直接跳过本地通道，使用网关。
+    接入 LLM 健康检测：本地 LLM 不可用时直接跳过本地通道（无远程兜底）。
     去重任务（包含记忆库去重决策器）按决策质量分 + 模型自报 confidence 双重门禁。
     升级路径只在本地区间内（2026-09-15 OmniRoute 已从兜底移除）；无可用升级环时，
     直接采用本地结果，绝不外送。
+
+    `difficulty`（2026-12-15）：任务难度档（simple/default/hard）⇒ 决定 `reasoning_effort`；
+    缺省：去重类提示词 → simple（low），其余 → default。
     """
     root = Path(hub_root)
     cfg = load_engine_config()
@@ -442,6 +470,8 @@ def smart_chat(prompt: str, hub_root: str | Path) -> str:
     local_model = str(local_cfg.get("model", ""))
     escalation = cfg.get("escalation") or {}
     is_dedup = "记忆库去重决策器" in prompt
+    tier = difficulty or ("simple" if is_dedup else "default")
+    effort = _routing_effort(cfg, tier)
     min_score = float(escalation.get("min_score", 0.80))
     min_conf = float(escalation.get("min_confidence", 0.80))
 
@@ -461,7 +491,10 @@ def smart_chat(prompt: str, hub_root: str | Path) -> str:
     # 本地 LLM 可用，走本地通道
     last_text = ""
     try:
-        last_text = _local_chat(prompt, root, local_model)
+        # effort 为 None 时不传关键字参数 ⇒ 保持对旧 monkeypatch 签名的兼容
+        last_text = (
+            _local_chat(prompt, root, local_model, effort=effort) if effort else _local_chat(prompt, root, local_model)
+        )
         if not is_dedup:
             return last_text
         score, parsed = _decision_quality(last_text)
@@ -484,7 +517,11 @@ def smart_chat(prompt: str, hub_root: str | Path) -> str:
                 if not health_checker.is_available():
                     print("[llm_health] 本地 LLM 在升级期间不可用，切换到网关")
                     break
-                upgraded = _local_chat(prompt, root, upgrade_model)
+                upgraded = (
+                    _local_chat(prompt, root, upgrade_model, effort=effort)
+                    if effort
+                    else _local_chat(prompt, root, upgrade_model)
+                )
             except OSError as e:
                 print(f"[smart_chat] upgrade {upgrade_model} failed: {e}")
                 continue

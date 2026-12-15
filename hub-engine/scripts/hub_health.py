@@ -240,10 +240,26 @@ def collect_flywheel_activity(hub_root: Path, days: int = 7) -> dict:
     return out
 
 
-def collect_llm_status() -> dict:
-    """采集 Ollama 服务状态。"""
+def _configured_llm_base() -> str:
+    """本地 LLM 端点基址：从单源配置 `local_chat.url` 取（2026-12-15：原写死 127.0.0.1:1234，
+    LM Studio 卸载换 Strata 8080 后探针会测错端口 ⇒ 不可用假红）。"""
     try:
-        checker = LLMHealthChecker.get_instance("http://127.0.0.1:1234")
+        from common.config import load_engine_config
+
+        url = str(((load_engine_config() or {}).get("local_chat") or {}).get("url") or "").strip()
+        if "/v1/" in url:
+            return url.rsplit("/v1/", 1)[0]
+        if url:
+            return url.rstrip("/")
+    except Exception:
+        pass
+    return "http://127.0.0.1:1234"
+
+
+def collect_llm_status() -> dict:
+    """采集本地 LLM 服务状态（端点取配置，不写死端口）。"""
+    try:
+        checker = LLMHealthChecker.get_instance(_configured_llm_base())
         status = checker.get_status()
         return {
             "available": status.available,

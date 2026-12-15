@@ -1,52 +1,12 @@
----
-# 中枢引擎配置 —— 统一走 LM Studio（端口 1234）
-# 模型命名规范：LM Studio 格式 provider/model-name，不用 Ollama 的 model:tag
-# 参考：AgentMemoryHub/experience/lmstudio-local-llm-migration.md
-
-# gateway_url: http://127.0.0.1:20128   # ← 2026-09-15 用户裁定：OmniRoute 已从兜底移除，勿启用
-# default_model: auto/offline           # ← 仅供远程网关使用，随上注一并停用
-
-# Embedding 后端：直连 LM Studio（不用 OmniRoute，因为 OmniRoute /v1/embeddings
-# 要求 provider/model 格式，而 bge-m3 模型名不带前缀，直连 LM Studio 1234 用短格式可通）
-#    2026-09-23 收敛：现役索引模型 = text-embedding-bge-m3（**1024 维**），
-#    与 AgentMemoryHub/.sync/vector.db 的 db_meta 一致（Hub 侧 system/config.yaml 同日已同步）。
-#    历史漂移记录（教训）：曾声明 text-embedding-bge-small-zh-v1.5，但该模型在 LM Studio 已不存在
-#    （POST /v1/embeddings 返回 400），而库内实际是 nomic(768) ⇒ 查询侧嵌入静默失败，语义通道坏掉不可见。
-#    规矩：换索引模型必须「改全链路配置 + 全量 build-vectors」两件一起做，缺一即悄悄坏。
-embed:
-  url: http://127.0.0.1:1234/v1/embeddings
-  model: text-embedding-bge-m3
-  api_key: lm-studio
-  timeout: 30
-# 超时 60s：真实 dedup prompt(4.4k 字符)下 1.5b 实测 18.7s、9b 推理模型 38.3s，
-# 原 30s 对 9b 必然超时→降级 conflicts（2026-09-02 根因诊断）
-timeout: 60
-compress: llmlingua
-
-# ── 本地 LLM 优先链（2026-09-11 用户裁定）────────────────────────────
-# 顺序：① LM Studio(1234) ② 本地次选端点（当前为空）无远程兜底（OmniRoute 已于 2026-09-15 移除）
-# 检索用 embedding 走 LM Studio 的 bge 系（见 embed 段；两个 bge 模型维度不同，不可混用同一向量库）
-local_chat: # ① 本地首选：LM Studio
-  url: http://127.0.0.1:1234/v1/chat/completions
-  # 2026-09-11 用户裁定：qwen/qwen3.5-9b 已**退役不再使用**（本机 /v1/models 无此 id ⇒ 调用 400）
-  # 现役对话模型 = qwen2.5-coder-1.5b-instruct（非推理、秒级返回合法 JSON）
-  model: qwen2.5-coder-1.5b-instruct
-  max_tokens: 2048
-
-# 2026-09-11 用户裁定：SGLang 不纳入 LLM 降级链（检索走 LM Studio 的 bge 系 embedding）
-# 机制保留：如需追加次选端点，按 [{url, model(留空=调用前动态解析), max_tokens}] 形式补
-local_chat_fallbacks: []
-
-authority_dirs:
-  - rules
-  - methodology
-  - blueprints
-  - longterm
-  - projects
-
-dedup:
-  min_confidence: 0.8
-  require_human_for:
-    - merge
-    - delete
-    - rule
+# 已弃用（2026-12-15）：本文件不再是配置事实源。
+#
+# 唯一事实源 = **AgentMemoryHub/system/config.yaml**（`common.config.load_engine_config`
+# 的优先级：显式 config_path → HUB_CONFIG_PATH → 中枢 system/config.yaml → 本文件兜底）。
+#
+# 保留本文件只为两件事：
+#   ① 兼容旧调用（`scripts/patrol/steps.py` 检查它存在）；
+#   ② 万一中枢 system/config.yaml 缺失时 `load_engine_config` 退化不崩。
+#
+# ⚠️ 请勿在此填写模型/端点 —— 两处各写一份已造成过多次「配置声明 ≠ 实际后端」漂移
+#    （2026-12-15 实录：此处写 bge-m3@1234，实际已换成 Strata 8080 + bge-small-zh 512）。
+#    要改本地模型 / 端点 / 推理档，请改 `AgentMemoryHub/system/config.yaml`。
