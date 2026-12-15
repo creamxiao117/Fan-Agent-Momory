@@ -93,6 +93,68 @@ def card_in_profile(card, profile: str) -> bool:
     return profile in declared
 
 
+def suggest_profile(cfg, platform: str) -> str | None:
+    """按 `platforms_global.rule_profile_table`（模型→档位）+ 平台 `model:` 查表得出建议档位。
+
+    - 表缺失 / 平台未声明 `model` ⇒ None（不猜，保持现状）
+    - fnmatch 模式，按 strong → standard → strict 顺序首个命中生效（表本身就是优先级）
+    """
+    import fnmatch
+
+    meta = (getattr(cfg, "platforms", None) or {}).get(platform) or {}
+    model = str(meta.get("model") or "").strip().lower()
+    if not model:
+        return None
+    table = (getattr(cfg, "data", None) or {}).get("platforms_global", {}).get("rule_profile_table") or {}
+    # ⚠ 优先级写死：strong → standard → strict（不能按 PROFILES 顺序，否则兜底 `*` 先命中）
+    for prof in ("strong", "standard", "strict"):
+        for pat in table.get(prof) or []:
+            if fnmatch.fnmatch(model, str(pat).strip().lower()):
+                return prof
+    return None
+
+
+def profile_review(root: Path, *, apply: bool = False) -> list[dict]:
+    """月检入口：逐平台算「表建议档位 vs 当前声明」，不一致就报；`apply=True` 写回 config。
+
+    模型换代时只改 `rule_profile_table` + 平台 `model:`，跑本函数即可对齐（不需逐个拍脑袋）。
+    写回是**文本级替换**（不重序列化整份 YAML）⇒ 不会弄丢注释。
+    """
+    root = Path(root)
+    cfg = HubConfig.load(root)
+    rows: list[dict] = []
+    for plat, meta in (cfg.platforms or {}).items():
+        if not isinstance(meta, dict):
+            continue
+        want = suggest_profile(cfg, plat)
+        if want is None:
+            continue
+        have = str(meta.get("rule_profile") or DEFAULT_PROFILE).strip().lower()
+        rows.append({"platform": plat, "model": meta.get("model"), "current": have, "suggested": want})
+    if apply and any(r["current"] != r["suggested"] for r in rows):
+        _apply_profile_rows(root, rows)
+    return rows
+
+
+def _apply_profile_rows(root: Path, rows: list[dict]) -> None:
+    """把建议档位写回 hub.config.yaml（文本级，逐平台块定位后改/插 `rule_profile:` 行）。"""
+    cfg_path = root / "hub.config.yaml"
+    lines = cfg_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    for r in rows:
+        if r["current"] == r["suggested"]:
+            continue
+        start = next((i for i, ln in enumerate(lines) if ln.rstrip("\r\n") == f"  {r['platform']}:"), None)
+        if start is None:
+            continue
+        end = next((i for i in range(start + 1, len(lines)) if re.match(r"^  \S", lines[i])), len(lines))
+        hit = next((i for i in range(start, end) if re.match(r"^    rule_profile:", lines[i])), None)
+        if hit is not None:
+            lines[hit] = f"    rule_profile: {r['suggested']}\n"
+        else:
+            lines.insert(start + 1, f"    rule_profile: {r['suggested']}\n")
+    cfg_path.write_text("".join(lines), encoding="utf-8", newline="")
+
+
 # 注入指令块标题标记（与 tools/inject.py 保持一致）；找不到时 Push 退化为文末追加
 _INSTRUCTION_KEY = "统一记忆中枢"
 

@@ -197,7 +197,7 @@ def find_schema_drift(root: Path) -> list[dict]:
 
 
 def lint(root: Path) -> dict:
-    """健康检查报告：orphans / stale / invalid / schema_drift / notes"""
+    """健康检查报告：orphans / stale / invalid / schema_drift / notes + 平台记忆体检"""
     root = Path(root)
     stale, invalid = [], 0  # invalid 是 int 计数（计划原文有 bug）
     for sub, p, card in _all_cards(root):
@@ -224,8 +224,136 @@ def lint(root: Path) -> dict:
         "invalid": invalid,
         "schema_drift": find_schema_drift(root),
         "type_dir_mismatch": find_type_dir_mismatch(root),
+        "platform_memory_residue": find_platform_memory_residue(root),
+        "platform_memory_ratchet": check_platform_memory_ratchet(root),
         "notes": f"共检查 {total} 张卡片",
     }
+
+
+# ---------- 平台记忆体检（2026-12-15）------------------------------------------
+# 背景：pointer 模式（平台只收指针）上线后，各平台记忆文件里留了一批
+# pointer 化之前推的**整卡全文**（实测 code 14KB / mavis 50KB / deepseek 11KB / pi 7KB），
+# 加上已废止口径（STARTUP-GATE、GR-2 需求对齐）→ 每会话固定 token 白白浪费。
+# 当时是人工逐个文件清；这两项体检把「清残留」变成常驻可查。
+DEPRECATED_PLATFORM_WORDINGS = ("STARTUP-GATE", "GR-2 需求对齐")
+RESIDUE_BLOCK_MIN_CHARS = 400  # 旧全文块判据：`## <slug>` 标题 + 正文 > 400 字符（指针行只有 ~150）
+
+
+def _platform_memory_files(root: Path) -> list[tuple[str, Path]]:
+    """列出各平台的实际记忆文件（memory_dir/target_file）；文件不存在跳过。"""
+    try:
+        from common.config import HubConfig
+
+        cfg = HubConfig.load(root)
+    except Exception:
+        return []
+    out: list[tuple[str, Path]] = []
+    for name, meta in (cfg.platforms or {}).items():
+        if not isinstance(meta, dict):
+            continue
+        md, tf = meta.get("memory_dir"), meta.get("target_file")
+        if not md or not tf:
+            continue
+        p = Path(str(md)) / str(tf)
+        if p.is_file():
+            out.append((name, p))
+    return out
+
+
+def find_platform_memory_residue(root: Path) -> list[dict]:
+    """平台记忆文件里的**旧全文残留**与**已废止口径**（只报不改）。
+
+    两类问题：
+      1. `stale_fulltext`：文件里出现 `## <slug>` 标题且该块正文 > 400 字符
+         —— 即 pointer 化之前的整卡全文（应改指针行：`> **slug** —— …中转路径…`）；
+         （slug = 中枢权威卡文件名去 .md）
+      2. `deprecated_wording`：仍写着已废止的口径（STARTUP-GATE / GR-2 需求对齐）。
+
+    清理途径：rule 卡旧块可由 `hub sync --platform <p> --push` 自动清；
+    exp/methodology 卡旧块需人工删（同 bug 在 mavis/deepseek 已实测）。
+    """
+    root = Path(root)
+    slugs: set[str] = set()
+    for sub in AUTHORITY_DIRS:
+        d = root / sub
+        if d.is_dir():
+            slugs.update(p.stem for p in d.glob("*.md"))
+    out: list[dict] = []
+    for plat, path in _platform_memory_files(root):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for w in DEPRECATED_PLATFORM_WORDINGS:
+            if w in text:
+                out.append(
+                    {
+                        "platform": plat,
+                        "path": str(path),
+                        "kind": "deprecated_wording",
+                        "detail": w,
+                        "hint": "改中枢规则后重推：python engine.py sync --root <hub> --platform " + plat + " --push",
+                    }
+                )
+        lines = text.splitlines()
+        for i, ln in enumerate(lines):
+            if not ln.startswith("## "):
+                continue
+            slug = ln[3:].strip()
+            if slug not in slugs:
+                continue
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith("## "):
+                j += 1
+            block_len = sum(len(x) for x in lines[i:j])
+            if block_len > RESIDUE_BLOCK_MIN_CHARS:
+                out.append(
+                    {
+                        "platform": plat,
+                        "path": str(path),
+                        "kind": "stale_fulltext",
+                        "detail": f"## {slug}（{block_len} 字符）",
+                        "hint": "rule 卡：hub sync --platform " + plat + " --push；其他卡型：人工删除旧块",
+                    }
+                )
+    return out
+
+
+def check_platform_memory_ratchet(root: Path) -> list[dict]:
+    """平台记忆文件体量棘轮（`platforms_global.memory_char_ratchet`，**只许降不许升**）。
+
+    逐平台量：实际字符数 vs 棘轮值；超过则报一项（不会自动抬棘轮）。
+    未在棘轮表里的平台不检查（向后兼容）。
+    降下来以后请手动/脚本把棘轮改小（可跑 `python -m scripts.memory_ratchet --tighten`）。
+    """
+    root = Path(root)
+    try:
+        from common.config import load_yaml
+
+        data = load_yaml(root / "hub.config.yaml")
+    except Exception:
+        return []
+    ratchet = ((data.get("platforms_global") or {}).get("memory_char_ratchet")) or {}
+    out: list[dict] = []
+    for plat, path in _platform_memory_files(root):
+        cap = ratchet.get(plat)
+        if not isinstance(cap, int):
+            continue
+        try:
+            chars = len(path.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        if chars > cap:
+            out.append(
+                {
+                    "platform": plat,
+                    "path": str(path),
+                    "chars": chars,
+                    "ratchet": cap,
+                    "excess": chars - cap,
+                }
+            )
+    return out
 
 
 """为 T2 (2026-09-07) L1 门禁添加：仅扫描草稿箱、产出每卡错误清单的 lint 函数。

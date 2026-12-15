@@ -48,6 +48,8 @@ def test_lint_returns_full_shape(tmp_path):
         "notes",
         "hooks",
         "type_dir_mismatch",  # 2026-09-19 补：93590bc 新增 type↔目录一致性维度
+        "platform_memory_residue",  # 2026-12-15 补：平台记忆旧全文/废止口径残留
+        "platform_memory_ratchet",  # 2026-12-15 补：平台记忆体量棘轮
     }
     assert isinstance(report["invalid"], int)
 

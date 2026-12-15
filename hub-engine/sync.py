@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -486,17 +487,23 @@ class _WriteLock:
     - 仍失败：raise RuntimeError 提示走 schedule.toml 错峰
 
     V1.0 (2026-09-08): user 选 C 实施完整 3 阶段。
+
+    2026-12-15：**intent 域**（`domain=`）。缺省 None = 全局写锁 `writer.lock`
+    （权威区写入用，语义不变）；`domain="stats"` = `.sync/locks/stats.lock`
+    （只写 `.sync/state/` 的运营数据，如检索命中账本）⇒ 记账不再与 ingest/commit
+    抢同一把全局写锁（之前检索命中写 reuse 计数也会去抢 writer.lock）。
     """
 
     LOCK_TIMEOUT = 300
     LOCK_MAX_RETRY = 3
     LOCK_BACKOFF_BASE = 1.0
 
-    def __init__(self, root: Path):
-        self.lock = root / ".sync" / "locks" / "writer.lock"
+    def __init__(self, root: Path, domain: str | None = None):
+        self.domain = (domain or "writer").strip() or "writer"
+        self.lock = root / ".sync" / "locks" / f"{self.domain}.lock"
         import uuid
 
-        self._signature = f"{os.getpid()}|{uuid.uuid4().hex[:12]}|{self._hostname()}|{int(_t.time())}"
+        self._signature = f"{os.getpid()}|{uuid.uuid4().hex[:12]}|{self._hostname()}|{int(_t.time())}|{self.domain}"
 
     @staticmethod
     def _hostname() -> str:
@@ -737,16 +744,48 @@ def _put_into_conflicts(
         p.unlink()  # 内容已保留在冲突区，草稿无保留价值
 
 
+def _draft_dedupe_selfcheck(p: Path) -> tuple[str | None, str]:
+    """读草稿 frontmatter 的**强模型自评**：`dedupe_verdict: new|duplicate` + `dedupe_note`。
+
+    2026-12-15：本地去重裁判是 1.5B 小模型，强模型（GPT/DeepSeek）写的卡被它一遍否掉
+    是误判 + 延迟 ⇒ 让产出方（强模型）在草稿里自报「新的 / 重复于某卡 + 理由」，
+    小模型降为初筛。返回 (verdict|None, note)；非法值视为未自评（不猜）。
+    """
+    try:
+        text = p.read_text(encoding="utf-8")[:2000]
+    except OSError:
+        return None, ""
+    m = re.match(r"(?s)^---\r?\n(.*?)\r?\n---\r?\n", text)
+    if not m:
+        return None, ""
+    fm = m.group(1)
+    vm = re.search(r"^dedupe_verdict:\s*(\S+)", fm, flags=re.MULTILINE)
+    nm = re.search(r"^dedupe_note:\s*(.+)$", fm, flags=re.MULTILINE)
+    verdict = vm.group(1).strip().strip("'\"").lower() if vm else None
+    if verdict not in ("new", "duplicate"):
+        verdict = None
+    note = nm.group(1).strip().strip("'\"") if nm else ""
+    return verdict, note
+
+
 def _handle_duplicate_draft(root: Path, platform: str, p: Path, card, cands: list, stat: dict, chat_fn) -> None:
-    """命中去重候选后的三条出路（按 LLM 决策分流；`cands` 原样传给 dedup_decide）。
+    """命中去重候选后的三条出路（小模型初筛 + 强模型自评；`cands` 原样传给 dedup_decide）。
 
     1. **高置信 skip(≥0.8)** → 判为真重复，丢弃草稿（不入冲突区）
+       ⚠ 2026-12-15 收紧：仅当**单个候选**（`len(cands) < 2`）且草稿未自评 duplicate 时
+          才允许走丢弃通道；否则进冲突区交人工（1.5B 小模型一遍否掉好卡的风险）。
     2. **高置信 create(≥0.8) 且非高风险** → 视作无有效候选：权威区无同名则直接入区，
-       有同名则进冲突区（不覆盖）
+       有同名则进冲突区（不覆盖）；草稿自评 `dedupe_verdict: new` 也计入此类。
     3. **其余（merge/delete/review/低置信/无决策）** → 进冲突区交人工
     """
     stat["duplicate"] += 1
+    self_verdict, self_note = _draft_dedupe_selfcheck(p)
+    multi = len(cands) >= 2
     decision = dedup_decide(root, card, cands, chat_fn=chat_fn) if chat_fn else None
+    if self_verdict or self_note:
+        if decision is None:
+            decision = {"action": "review", "confidence": 0.0, "reason": "无 LLM 决策，仅有草稿自评", "target": None}
+        decision = {**decision, "selfcheck": {"verdict": self_verdict, "note": self_note}}
     # 2026-11-02：每次判决入台账（append-only）⇒ 「去重链退化」当天可查（见 _record_dedup_stat）
     _record_dedup_stat(root, platform, p.stem, decision)
     # 2026-10-21 体检：区分「真重复」与「决策不可用⇒交人工」，避免日报误报。
@@ -757,7 +796,14 @@ def _handle_duplicate_draft(root: Path, platform: str, p: Path, card, cands: lis
         # 不是「这张卡重复」。单独计数，让巡检/日报能看见「LLM 挂了就卡住一批」。
         stat["llm_undecided"] += 1
     # 高置信重复（LLM 明确 skip 且 ≥0.8）→ 丢弃草稿，不落冲突区
-    if decision and decision["action"] == "skip" and decision["confidence"] >= 0.8:
+    # 2026-12-15：多候选（≥2）或草稿自评 duplicate ⇒ 不走丢弃通道，交人工
+    if (
+        decision
+        and decision["action"] == "skip"
+        and decision["confidence"] >= 0.8
+        and not multi
+        and self_verdict != "duplicate"
+    ):
         stat["duplicate_confirmed"] += 1
         _append_log(root, "ingest", f"LLM 判定重复，丢弃草稿：{p.name}")
         record_diff(
@@ -779,7 +825,7 @@ def _handle_duplicate_draft(root: Path, platform: str, p: Path, card, cands: lis
     # LLM 明确判 create 却因 0.0 < 0.8 被卡进冲突区（当日 6 张中 3 张中招，全靠人工复核）。
     # 改用确定性相似度兜底：target=null 且无强相似候选（最高 cosine < CREATE_AUTO_MAX_SIM）
     # → 放行；否则仍交人工（误判代价 > 放行代价，且 memory_diff 可回退，lint/audit 可兜底）。
-    create_ok = (
+    create_ok = self_verdict == "new" or (
         bool(decision)
         and decision["action"] == "create"
         and (

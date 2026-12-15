@@ -372,9 +372,14 @@ def record_reuse(root: Path, rel_paths: list[str], platform: str = "unknown") ->
     try:
         from sync import _WriteLock
     except ImportError:  # pragma: no cover - 极端环境退化为无锁
-        from contextlib import nullcontext as _WriteLock
+        from contextlib import nullcontext
+
+        def _WriteLock(root, domain=None):  # type: ignore[misc]
+            return nullcontext()
+
     try:
-        with _WriteLock(root):
+        # 2026-12-15：记账只写 .sync/state/ ⇒ 用 **stats 域锁**（不再与 ingest/commit 抢 writer.lock）
+        with _WriteLock(root, domain="stats"):
             counts = _load_reuse_counts(root)
             for rp in rel_paths:
                 p = (root / rp).resolve()

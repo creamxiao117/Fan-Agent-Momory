@@ -507,6 +507,105 @@ def _cmd_chat(args) -> int:
     return 0
 
 
+def _cmd_profile_review(args) -> int:
+    """月检：按 `rule_profile_table` 算各平台建议档位，与当前声明不一致则报（--apply 写回）。"""
+    from tools.platform_bridge import profile_review
+
+    rows = profile_review(Path(args.root), apply=args.apply)
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    drift = [r for r in rows if r["current"] != r["suggested"]]
+    for r in rows:
+        mark = "✓" if r["current"] == r["suggested"] else "→"
+        print(f"{mark} {r['platform']:<10} model={r['model']} 当前={r['current']} 建议={r['suggested']}")
+    print(
+        f"共 {len(rows)} 个平台声明了 model，其中 {len(drift)} 个与查表不一致"
+        + ("（已写回）" if args.apply and drift else "")
+    )
+    return 0
+
+
+def _cmd_sample_review(args) -> int:
+    """抽样复核（2026-12-15）：用**抽样复核**替代强制的 T1 自我证明仪式。
+
+    - 确定式抽样：`md5(f"{YYYY-MM}:{rel_path}") % 100 < pct` ⇒ 同一个月重跑结果稳定；
+    - `--record-slug <slug> --verdict pass|fail` 记一条复核结果到
+      `.sync/state/review_sampling.jsonl`（git-ignored）；
+    - 报表：本月抽样名单 + 已复核数 + 通过率。
+    """
+    import hashlib
+
+    root = Path(args.root)
+    month = args.month or datetime.now().strftime("%Y-%m")
+    ledger = root / ".sync" / "state" / "review_sampling.jsonl"
+    if getattr(args, "record_slug", None):
+        verdict = (args.verdict or "").lower()
+        if verdict not in ("pass", "fail"):
+            print("--verdict 必须为 pass 或 fail")
+            return 2
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        rec = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "month": month,
+            "slug": args.record_slug,
+            "verdict": verdict,
+            "note": args.note or "",
+        }
+        with open(ledger, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        print(f"已记录：{args.record_slug} = {verdict}")
+        return 0
+
+    from common.authority import AUTHORITY_DIRS
+
+    pool: list[Path] = []
+    for sub in AUTHORITY_DIRS:
+        d = root / sub
+        if d.is_dir():
+            pool.extend(sorted(d.glob("*.md")))
+    pct = max(0, min(100, int(getattr(args, "pct", 5))))
+    sampled: list[dict] = []
+    for p in pool:
+        rel = p.relative_to(root).as_posix()
+        h = int(hashlib.md5(f"{month}:{rel}".encode()).hexdigest(), 16) % 100
+        if h < pct:
+            sampled.append({"slug": p.stem, "rel_path": rel})
+
+    done: dict[str, str] = {}
+    if ledger.is_file():
+        for ln in ledger.read_text(encoding="utf-8").splitlines():
+            try:
+                rec = json.loads(ln)
+            except ValueError:
+                continue
+            if rec.get("month") == month and rec.get("verdict"):
+                done[str(rec.get("slug"))] = str(rec["verdict"])
+    for s in sampled:
+        s["verdict"] = done.get(s["slug"])
+    n_done = sum(1 for s in sampled if s["verdict"])
+    n_pass = sum(1 for s in sampled if s["verdict"] == "pass")
+    summary = {
+        "month": month,
+        "pct": pct,
+        "pool": len(pool),
+        "sampled": len(sampled),
+        "reviewed": n_done,
+        "pass": n_pass,
+        "pass_rate": round(n_pass / n_done, 4) if n_done else None,
+    }
+    if args.json:
+        print(json.dumps({"summary": summary, "items": sampled}, ensure_ascii=False, indent=2))
+        return 0
+    print(
+        f"抽样复核 {month}：池 {len(pool)} 张 → 抽 {len(sampled)} 张（{pct}%）｜已复核 {n_done}｜通过率 {summary['pass_rate']}"
+    )
+    for s in sampled:
+        print(f"  - {s['rel_path']}  {s['verdict'] or '待复核'}")
+    print("记录结果：python engine.py sample-review --root <hub> --record-slug <slug> --verdict pass|fail")
+    return 0
+
+
 def _cmd_reuse_aggregate(args) -> int:
     """把复用计数账本（.sync/state/reuse_counts.json）折叠进卡 frontmatter。
 
@@ -676,6 +775,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--root", required=True)
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=_cmd_reuse_aggregate)
+
+    p = sub.add_parser("profile-review", help="按 rule_profile_table 查表校对平台档位（月检）")
+    p.add_argument("--root", required=True)
+    p.add_argument("--apply", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=_cmd_profile_review)
+
+    p = sub.add_parser("sample-review", help="月度抽样复核（替代强制 T1 仪式）")
+    p.add_argument("--root", required=True)
+    p.add_argument("--pct", type=int, default=5)
+    p.add_argument("--month", default=None)
+    p.add_argument("--record-slug", default=None)
+    p.add_argument("--verdict", default=None)
+    p.add_argument("--note", default="")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=_cmd_sample_review)
 
     args = parser.parse_args(argv)
     return args.func(args)
