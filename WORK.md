@@ -27,6 +27,7 @@
 | **A4** | ✅ 后窗口 37 天全 0 · 产出率 **66%**/重复率 **34%**（「3.2%」是指标 bug 漏计 227 条）· 补「退化可见」 | `2026-11-02-t1-rerun.md` |
 | **A5–A7** | ✅ `/hub-write`（预览+确认制）· 检索/失败可见 · 预算帽（棘轮+60%）· 盘点卡去数字化 | R26 |
 | **A8–A10** | ✅ `evidence` 字段（none/measured/t1）· 检索侧加成+透出+标 `[measured]`·回填 149 张（`2026-11-02-evidence-axis.md`）｜ workbuddy 收紧为「近 14 天用过+近 7 天零检索」｜ 推中枢仓（`409f5ec`+`adc3055`）· 告警线 58000 · hermes 动态约束（「基线+窗口增量」）· 指针模式 ↓72.1% | 卡 `2026-11-13-platform-memory-pointer-mode.md` |
+| **B1–B2** | ⚠️ **LM Studio 退役后端点漂移**（2026-12-16）：`commands/status.py`+`tools/llm_health.py` 仍硬编码 `1234` 与已删 vbs ⇒ 巡检恒报 critical 假告警、自愈会拉不存在文件（已用 `~/.lmstudio-manual-offline` 临时压制）；hermes `config.yaml` 的 `custom:lm_studio` provider/aliases 仍指 1234 ⇒ 改指 Strata `8080`（`qwen4-35b-a3b-balanced`） | 卡 `uninstall-residue-autostart-wsh-popup-four-sources` |
 
 ### ✅ 已修复｜2026-11-21 体检 6 缺陷（用户拍板 D5 选①）· 提交 `7173a3e`+`5bf4741`+`e41b80c`
 
