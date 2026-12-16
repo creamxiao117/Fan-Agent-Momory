@@ -274,17 +274,33 @@ def check_model(model: str, url: str = "http://127.0.0.1:11434") -> bool:
 
 # ---------- 运行时自愈 ----------
 
-# 开机自启同款 VBS（纯 ASCII，静默隐藏窗口拉起 lms server）
-# 路径按当前用户 HOME 推导（不硬编码用户名），环境变量 LM_STUDIO_START_VBS 可显式覆盖
+# ⚠️ 2026-12-16（WORK.md B1）：旧自愈路径指向 LM Studio 的 vbs（已卸载 ⇒ 文件不存在）。
+# 现在拉起命令**配置驱动**：`system/config.yaml → local_chat.autostart`（现役 = Strata :8080）。
+# 下面两个常量仅作**遗留兜底**保留（环境变量可覆盖，向后兼容旧测试）。
 _LMS_AUTOSTART_VBS_DEFAULT = "AppData/Local/Programs/LM Studio/resources/app/.webpack/start_lm_studio_api.vbs"
 
 
 def _autostart_vbs_path() -> Path:
-    """解析自愈拉起用 VBS 路径：环境变量优先，否则按用户 HOME 推导。"""
+    """解析遗留 VBS 路径（仅当配置无 autostart 时的兜底）。"""
     override = os.environ.get("LM_STUDIO_START_VBS")
     if override:
         return Path(override)
     return Path.home() / _LMS_AUTOSTART_VBS_DEFAULT
+
+
+def _configured_autostart_cmd() -> list[str] | None:
+    """从单源配置 `local_chat.autostart` 构造拉起命令（enabled + command 都有才生效）。"""
+    lc = _local_chat_cfg()
+    auto = lc.get("autostart") if isinstance(lc.get("autostart"), dict) else {}
+    cmd = str(auto.get("command") or "").strip()
+    if auto.get("enabled") and cmd:
+        return [cmd, *[str(a) for a in (auto.get("args") or [])]]
+    return None
+
+
+def configured_local_llm_base() -> str:
+    """单源配置里的本地 LLM 基址（`local_chat.url` 推导；读不到则回落旧默认 1234）。"""
+    return _local_llm_base(_local_chat_cfg())
 
 
 # 每进程只自愈一次（防离线-重试死循环），测试可经 reset_self_heal_state() 重置
@@ -292,8 +308,15 @@ _self_heal_attempted = False
 
 
 def _manual_offline_flag() -> Path:
-    """手动下线标记文件（用户故意停服务省显存时，自愈不得救活）。"""
-    return Path(os.environ.get("USERPROFILE", str(Path.home()))) / ".lmstudio-manual-offline"
+    """手动下线标记文件（用户故意停服务省显存时，自愈不得救活）。
+
+    2026-12-16：新增中性名 `.hub-local-llm-offline`（旧名 `.lmstudio-manual-offline` 仍兼容）。
+    """
+    home = Path(os.environ.get("USERPROFILE", str(Path.home())))
+    new = home / ".hub-local-llm-offline"
+    if new.exists():
+        return new
+    return home / ".lmstudio-manual-offline"
 
 
 def set_manual_offline(off: bool = True) -> Path:
@@ -341,9 +364,14 @@ def ensure_llm_service(
     import subprocess
     import sys
 
-    cmd = start_cmd or ["wscript.exe", str(_autostart_vbs_path())]
+    cmd = start_cmd or _configured_autostart_cmd() or ["wscript.exe", str(_autostart_vbs_path())]
+    if not start_cmd and not _configured_autostart_cmd():
+        print(
+            "[llm_health] 未配 local_chat.autostart，回退遗留 LM Studio VBS（可能已不存在）",
+            file=sys.stderr,
+        )
     try:
-        subprocess.Popen(  # 固定路径 VBS，非用户输入
+        subprocess.Popen(  # 配置/固定路径拉起，非用户输入
             cmd,
             creationflags=(subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0),
         )

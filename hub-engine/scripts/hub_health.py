@@ -241,19 +241,13 @@ def collect_flywheel_activity(hub_root: Path, days: int = 7) -> dict:
 
 
 def _configured_llm_base() -> str:
-    """本地 LLM 端点基址：从单源配置 `local_chat.url` 取（2026-12-15：原写死 127.0.0.1:1234，
-    LM Studio 卸载换 Strata 8080 后探针会测错端口 ⇒ 不可用假红）。"""
+    """本地 LLM 端点基址：走 `tools.llm_health.configured_local_llm_base()`（单源 `local_chat.url`）。"""
     try:
-        from common.config import load_engine_config
+        from tools.llm_health import configured_local_llm_base
 
-        url = str(((load_engine_config() or {}).get("local_chat") or {}).get("url") or "").strip()
-        if "/v1/" in url:
-            return url.rsplit("/v1/", 1)[0]
-        if url:
-            return url.rstrip("/")
+        return configured_local_llm_base()
     except Exception:
-        pass
-    return "http://127.0.0.1:1234"
+        return "http://127.0.0.1:1234"
 
 
 def collect_llm_status() -> dict:

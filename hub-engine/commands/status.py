@@ -118,14 +118,15 @@ def cmd_status(args) -> int:
 
 
 def collect_llm_status() -> dict:
-    """采集 LM Studio 服务状态。"""
+    """采集本地 LLM 服务状态（端点取单源配置 `local_chat.url`；2026-12-16 去 1234 硬编码）。"""
     try:
-        from tools.llm_health import LLMHealthChecker, ensure_llm_service
+        from tools.llm_health import LLMHealthChecker, configured_local_llm_base, ensure_local_llm
 
-        # 运行时自愈（WORK.md 第20条）：离线先尝试拉起一次（手动下线标记则跳过），
+        # 运行时自愈（WORK.md B1）：离线时按 local_chat.autostart 拉起（现役 Strata :8080），
         # 失败才让上层按 available=False 出 critical 告警
-        ensure_llm_service()
-        checker = LLMHealthChecker.get_instance("http://127.0.0.1:1234")
+        ensure_local_llm()
+        base = configured_local_llm_base()
+        checker = LLMHealthChecker.get_instance(base)
         checker.reset_cooldown()  # ensure 可能已在别处记录失败冷却，强制真实复查
         status = checker.get_status()
         return {
@@ -143,7 +144,7 @@ def collect_llm_status() -> dict:
         return {
             "available": False,
             "error": str(e),
-            "url": "http://127.0.0.1:11434",
+            "url": "",
             "models": [],
             "model_count": 0,
             "response_time_ms": 0,
@@ -421,8 +422,8 @@ def collect_snapshot_alerts(
             {
                 "level": "critical",
                 "rule": "local_llm_unavailable",
-                "message": f"本地 LLM 服务不可用 (LM Studio): {llm_status.get('last_error', '未知错误')}",
-                "suggestion": "检查 LM Studio 是否在运行，确认 API 端口 1234",
+                "message": f"本地 LLM 服务不可用: {llm_status.get('last_error', '未知错误')}",
+                "suggestion": f"检查本地 LLM 是否在运行（{llm_status.get('url') or 'local_chat.url'}）；去重/周检会自动 ensure",
             }
         )
 
@@ -486,8 +487,8 @@ def collect_snapshot_alerts(
             {
                 "level": "info",
                 "rule": "local_llm_slow",
-                "message": f"本地 LLM 响应时间 (LM Studio) {llm_status['response_time_ms']}ms，建议优化",
-                "suggestion": "检查 LM Studio 资源占用，考虑开启 GPU 加速或冷启动预热",
+                "message": f"本地 LLM 响应时间 {llm_status['response_time_ms']}ms，建议优化",
+                "suggestion": "检查本地 LLM 资源占用（GPU 负载 / 冷启动预热）",
             }
         )
 
@@ -612,11 +613,11 @@ def _print_llm_health(line: dict) -> None:
     if line.get("available"):
         models_str = ", ".join(line.get("models", [])[:3])
         print(
-            f"🦙 本地 LLM 健康 (LM Studio): ✅ 可用 · {line.get('model_count', 0)} 模型"
+            f"本地 LLM 健康: ✅ 可用 · {line.get('model_count', 0)} 模型"
             f" · 响应 {line.get('response_time_ms', 0)}ms" + (f" · 模型: {models_str}" if models_str else "")
         )
     else:
-        print(f"🦙 本地 LLM 健康 (LM Studio): ❌ 不可用 · 错误: {line.get('last_error', '未知')}")
+        print(f"本地 LLM 健康: ❌ 不可用 · 错误: {line.get('last_error', '未知')}")
 
 
 def _print_health_scores(scores: dict) -> None:
