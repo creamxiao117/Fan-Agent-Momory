@@ -580,3 +580,33 @@ A 的**剩余缺口 2 项（均未动）**：
 - 19 个 `.md` 带 BOM 已剥离（`scripts/strip_bom.py`，字节级）；`extract_summary` 已改 `utf-8-sig` 容错。
 - English 长标题类蓝图卡的 INDEX 摘要仍硬切（11 条，无中文可断点）——判定可接受。
 - `slim_index.py` 未接入任何流水线（仅手工工具），已改为边界断句防再次切出半截词。
+
+## WORK.md 迁出 · 2026-12-18（l0 预算门禁：WORK.md 分项帽 5000，实测 5521 超标）
+
+> 以下三段自 WORK.md 原文照搬迁出（A1–A10 已核销待办行 / 2026-11-21 体检 6 缺陷 / 2026-11-13 平台记忆指针化）。
+
+| **A1–A3** | ✅ grade 100% + `tier`/`l1_tier` 退役 · `rules/` 23→13 · C8 重定义（`unused`=0·`duplicate`=0·证据覆盖 93.9%·棘轮 114） | RUNLOG R23–R27 |
+| **A4** | ✅ 后窗口 37 天全 0 · 产出率 **66%**/重复率 **34%**（「3.2%」是指标 bug 漏计 227 条）· 补「退化可见」 | `2026-11-02-t1-rerun.md` |
+| **A5–A7** | ✅ `/hub-write`（预览+确认制）· 检索/失败可见 · 预算帽（棘轮+60%）· 盘点卡去数字化 | R26 |
+| **A8–A10** | ✅ `evidence` 字段（none/measured/t1）· 检索侧加成+透出+标 `[measured]`·回填 149 张（`2026-11-02-evidence-axis.md`）｜ workbuddy 收紧为「近 14 天用过+近 7 天零检索」｜ 推中枢仓（`409f5ec`+`adc3055`）· 告警线 58000 · hermes 动态约束（「基线+窗口增量」）· 指针模式 ↓72.1% | 卡 `2026-11-13-platform-memory-pointer-mode.md` |
+
+## 2026-11-13 晚 · 平台记忆指针化（已完成 · 详见方法论卡 `2026-11-13-platform-memory-pointer-mode.md`）
+
+三平台合计 **141,250 → 39,362 字符（↓72.1%，≈ 每轮省 50,900 tokens）**；机制＝平台只收「卡名+一句话+检索路径」正文留中枢；`global-rules`（GR-1~GR-4）永远内联；迭代 4 次收敛（教训已进卡）；hermes 动态约束＝「基线+窗口增量」无死上限。
+
+### ✅ 已修复｜2026-11-21 体检 6 缺陷（用户拍板 D5 选①）· 提交 `7173a3e`+`5bf4741`+`e41b80c`
+
+**决策单**：`docs/compose/plans/2026-11-21-hub-read-side-path-drift-fix.md`
+
+| # | 缺陷 | 修法 | 修复前 → 修复后 |
+| -- | --- | --- | --- |
+| D1–D4 | 读侧仍读旧单文件（写侧 2026-09-07 起按日切分） | 5 处改用 `query_log_files(root)`（组件已存在） | 可见记录 101 → **471**；`searches` 0 → **9**；`hit_rate` None → **1.0** |
+| D4 | 粘连坏行致 `query_report` **exit 1 崩溃** | 补 `except JSONDecodeError` | exit 1 → **0** |
+| D5 | `reuse_ops` 恒 0（两套账本） | **方案①**：`record_reuse()` 补写 `action=reuse` | 0 → **1**（口径=当日被复用卡数） |
+| D6 | freshness 用 mtime 代理内容 ⇒ 100% 误报 | 判据改按 `body+tags` 内容比对 | `stale_total` 21 → **0** |
+| D6-c | `_bump_reuse` 把 LF 卡转 CRLF | `newline=""` 读写 | 行尾原样保留 |
+
+- **判据均未放宽**：改正文/改标签**仍必**被检出（反向测试钉住）；`low_hit_rate` 阈值未动。
+- **先证红**：新增 18 例（撤修复时 **11 红**）；全量 **987 passed**（基线 969）· ruff 全绿 · 巡检 exit 0。
+- **门禁缺口已补**：新增第 10 步 `read_side_consistency`（断言「各消费方可见记录数 == 规范口径解析成功数」）⇒ 提交 `b859a66`。
+- **证据卡**：`query-log-daily-split-readers-stale-legacy-path`·`vector-freshness-mtime-proxy-false-positive`·`write-side-changed-read-side-silent-empty-and-proxy-granularity`
