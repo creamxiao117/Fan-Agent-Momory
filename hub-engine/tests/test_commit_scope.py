@@ -5,16 +5,18 @@
 nightly.log / retro/log.md / cross-platform-sync-rule.md / candidate-1.md 删除 共 4 项。
 
 覆盖：
-1. ingest 提交只含本次产物；预置的「他人现场」（已跟踪改动 + 未跟踪）保持未提交
-2. 本次无新变化时不产生提交（不空提交、不误提交他人现场）
-3. protect=None 的旧调用仍走 add -A（兼容），并且打印告警——防止上游漏改调用点后静默回退
+1. ingest 提交只含本次操作产物；预先存在的「他人现场」（tracked 改动 + untracked）不被提交
+2. 本次无新改动时不产生提交（不空提交、不误提交他人现场）
+3. 旧式调用（protect=None）仍走 add -A（兼容），并打印告警——防上游漏改调用点而静默回退
+4. 预改脏的 pending 卡 confirm / 草稿 ingest 时，其源文件删除必须随提交入库
+   （2026-12-18 实测缺口：删除被 protect 豁免 ⇒ HEAD 幽灵跟踪，切分支复活）
 """
 
 import subprocess
 from pathlib import Path
 
 from scripts.bootstrap_hub import bootstrap
-from sync import _commit, _snapshot_dirty, ingest
+from sync import _commit, _snapshot_dirty, confirm_rule, ingest
 
 
 def _git(root: Path, *args: str) -> str:
@@ -148,3 +150,66 @@ def test_snapshot_parses_chinese_and_rename(tmp_path: Path):
     _git(root, "commit", "-m", "他人: 中文基线")
     _git(root, "mv", "projects/中文名文件.md", "projects/改名后.md")
     assert "projects/改名后.md" in _snapshot_dirty(root)
+
+
+def _prefill_tracked(root: Path, rel: str, baseline: str, dirty_text: str) -> Path:
+    """建文件 → 提交基线 → 再改一次（制造「tracked + 预改脏」状态），返回路径。"""
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(baseline, encoding="utf-8")
+    _git(root, "add", rel)
+    _git(root, "commit", "-m", f"baseline: {p.name}")
+    p.write_text(dirty_text, encoding="utf-8")  # 外部编辑者已改、未提交
+    return p
+
+
+def _draft_card_text(body: str) -> str:
+    """最小合法 longterm 卡文本（低风险类型，ingest 直提权威区）。"""
+    return (
+        "---\ntype: longterm\ntags:\n  - test\nupdated: 2026-12-18\n"
+        "status: candidate\nreuse_count: 0\ngrade: task\n---\n\n# 卡\n\n" + body.rstrip("\n") + "\n"
+    )
+
+
+def test_confirm_committed_prefilled_src_deletion(tmp_path: Path):
+    """2026-12-18 实测缺口回归：预改脏的 pending 卡 confirm 后，其删除必须随提交入库。
+
+    缺陷指纹：src 因「预改脏」已在 protect ⇒ unlink 删除被豁免 ⇒ HEAD 仍跟踪
+    .sync/pending 源文件（切分支复活、pending 告警重弹），工作区长期挂未提交删除。
+    """
+    root = bootstrap(tmp_path)
+    _prefill_tracked(
+        root,
+        ".sync/pending/prefilled-card.md",
+        _draft_card_text("基线内容"),
+        _draft_card_text("外部编辑者已改（未提交）"),
+    )
+
+    dst = confirm_rule(root, "prefilled-card.md")
+    assert dst.exists(), "卡应落入权威区 longterm/"
+
+    changed = set(_git(root, "show", "--name-only", "--format=", "HEAD").split())
+    assert ".sync/pending/prefilled-card.md" in changed, "pending 源文件删除必须随 confirm 提交入库"
+    assert "longterm/prefilled-card.md" in changed, "提升后的卡必须随提交入库"
+    tracked = set(_git(root, "ls-files").split())
+    assert ".sync/pending/prefilled-card.md" not in tracked, "HEAD 仍跟踪 pending 源文件（幽灵复活风险）"
+
+
+def test_ingest_committed_prefilled_draft_deletion(tmp_path: Path):
+    """confirm 同类缺口：草稿先被改脏 ⇒ ingest 搬移它的删除也必须随提交入库。"""
+    root = bootstrap(tmp_path)
+    _prefill_tracked(
+        root,
+        ".sync/drafts/trae_draft/prefilled-draft.md",
+        _draft_card_text("基线内容"),
+        _draft_card_text("外部编辑者已改（未提交）"),
+    )
+
+    stat = ingest(root, "trae")
+    assert stat["promoted"] == 1
+
+    changed = set(_git(root, "show", "--name-only", "--format=", "HEAD").split())
+    assert ".sync/drafts/trae_draft/prefilled-draft.md" in changed, "草稿搬移删除必须随 ingest 提交入库"
+    assert "longterm/prefilled-draft.md" in changed, "提升后的卡必须随提交入库"
+    tracked = set(_git(root, "ls-files").split())
+    assert ".sync/drafts/trae_draft/prefilled-draft.md" not in tracked, "HEAD 仍跟踪旧草稿（切分支复活、重复 ingest）"

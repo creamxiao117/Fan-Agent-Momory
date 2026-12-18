@@ -105,6 +105,29 @@ def _snapshot_dirty(root: Path) -> set[str]:
     return dirty
 
 
+def _protect_minus_own(protect: set[str], root: Path, own_paths: list[Path]) -> set[str]:
+    """§4 守护精化：把操作自身会删除/搬走的路径交回提交域（2026-12-18 实测缺口）。
+
+    缺陷：文件被外部编辑者先改脏 ⇒ 进入 protect 快照 ⇒ 操作随后删除它
+    （confirm 的 `src.unlink` / ingest 的草稿搬移），删除却被守护从 `mine` 豁免 ⇒
+    HEAD 仍跟踪旧文件：切分支复活「幽灵」（pending 重弹告警 / 草稿重复 ingest），
+    工作区长期挂着未提交删除。操作自身消费掉的文件，其删除属于「本次产生的
+    改动」，不应算「他人现场」。
+
+    只对仓库根内路径做 discard（porcelain 口径：仓库根相对、posix 分隔符）；
+    仓库外路径保守保留豁免。
+    """
+    repo = _repo_root(root)
+    out = set(protect)
+    for p in own_paths:
+        try:
+            rel = p.resolve().relative_to(repo)
+        except ValueError:  # 仓库外：算不出仓库根相对路径，保留豁免
+            continue
+        out.discard(rel.as_posix())
+    return out
+
+
 def _append_log(root: Path, op: str, title: str) -> None:
     """retro/log.md append-only 时间线：## [YYYY-MM-DD] <op> | <title>"""
     log = root / "retro" / "log.md"
@@ -987,7 +1010,8 @@ def ingest(root: Path, platform: str, chat_fn=None, strict_lint: bool = False) -
     protect = _snapshot_dirty(root)
     try:
         with _WriteLock(root):
-            for p in sorted(drafts.glob("*.md")):
+            draft_list = sorted(drafts.glob("*.md"))
+            for p in draft_list:
                 card = _read_valid_draft(p, stat)
                 if card is None:
                     continue
@@ -1004,6 +1028,12 @@ def ingest(root: Path, platform: str, chat_fn=None, strict_lint: bool = False) -
                 else:
                     _promote_or_conflict_draft(root, platform, p, card, stat)
                 p.unlink()
+            # 2026-12-18 §4 守护精化：本操作消费掉的草稿（搬移/暂存/分流后源文件已不
+            # 存在）若曾因作者预改脏而进 protect，其删除会被豁免 ⇒ HEAD 仍跟踪旧草稿
+            # （切分支复活、下轮重复 ingest）。交回提交域（见 _protect_minus_own）。
+            consumed = [p for p in draft_list if not p.exists()]
+            if consumed:
+                protect = _protect_minus_own(protect, root, consumed)
             # 2026-12-15：复用计数账本（.sync/state/reuse_counts.json）折叠进卡 frontmatter。
             # 检索路径只记账本、不改卡 ⇒ 由 ingest 收尾统一聚合（已在写锁内）。
             try:
@@ -1068,6 +1098,10 @@ def confirm_rule(root: Path, name: str, from_conflicts: bool = False) -> Path:
     if not src.exists():
         raise FileNotFoundError(f"待确认文件不存在: {src}")
     protect = _snapshot_dirty(root)  # §4 工作区守护：只提交本次确认产生的改动
+    # 2026-12-18 实测缺口：先改卡再确认（如改 frontmatter type/grade）时，src 与伴生
+    # pred 已因「预改脏」进 protect ⇒ 其删除被豁免，HEAD 仍跟踪 pending 源文件
+    # （切分支复活）。这两个路径由本操作消费（unlink），交回提交域。
+    protect = _protect_minus_own(protect, root, [src, src.with_suffix(".pred.json")])
     with _WriteLock(root):
         card = read_card(src)
         if card.status == "candidate":
