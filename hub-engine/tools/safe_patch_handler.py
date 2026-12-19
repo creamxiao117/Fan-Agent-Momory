@@ -20,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common.proc import run_utf8  # noqa: E402  (需先 sys.path.insert)
+from tools.mcp_policy import PolicyError, resolve_rel  # noqa: E402
 
 # safe_patch.py 核心逻辑（内联，避免 subprocess 依赖）
 MAX_PATCH_LINES = 3
@@ -122,8 +123,8 @@ def hub_safe_patch(
     """MCP 工具：智能文件编辑，patch/write_file 自动分级。
 
     Args:
-        root: 中枢根路径（本函数内不使用，传参保持 MCP 接口一致）
-        path: 目标文件路径（绝对路径或相对路径）
+        root: 中枢根路径（**入口强制遏制**：path 解析后必须落在 root 内，越界拒绝）
+        path: 目标文件路径（绝对路径或相对 root 的路径）
         old_string: 原内容（支持多行）
         new_string: 新内容
         replace_all: 是否全部替换（默认 False，只替换第一个匹配）
@@ -134,7 +135,19 @@ def hub_safe_patch(
     """
     import shutil
 
-    file_path = Path(path).resolve()
+    # P1-5 修复（2026-12-19 审查批1）：入口强制 root 遏制——
+    # 原实现 Path(path).resolve() 后只查 exists，任意越界路径都可被改写（真安全洞）。
+    # 现统一走 mcp_policy.resolve_rel：相对路径按 root 解析，绝对路径越界即拒。
+    try:
+        file_path = resolve_rel(Path(root), path)
+    except PolicyError as e:
+        return {
+            "ok": False,
+            "error": str(e),
+            "risk": -1,
+            "reason": e.code,
+            "path": str(path),
+        }
     if not file_path.exists():
         return {
             "ok": False,

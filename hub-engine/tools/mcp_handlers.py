@@ -638,6 +638,15 @@ def hub_ingest_candidate(
             "error": "platform_forbidden",
             "message": f"platform 未授权: {platform}",
         }
+    # P1-6 修复（2026-12-19 审查批1）：显式 slug 必须过白名单 [a-z0-9-]{1,40}。
+    # 原实现 slug 直通 draft_dir / f"{slug}.md"，../../ 等穿越路径可写到中枢外（真安全洞）。
+    # title 自动生成的 slug 走 _slugify（已消毒），draft_write 的自动 slug 只含白名单字符。
+    if slug and not re.fullmatch(r"[a-z0-9-]{1,40}", slug):
+        return {
+            "ok": False,
+            "error": "bad_slug",
+            "message": f"slug 只允许 [a-z0-9-]{{1,40}}，收到: {slug!r}",
+        }
     base = slug or _slugify(title)
     draft_dir = root / ".sync" / "drafts" / f"{platform}_draft"
     draft_dir.mkdir(parents=True, exist_ok=True)
@@ -720,7 +729,12 @@ def hub_announce(
 
     allow = allowed_platforms(root)
     if platform not in allow:
-        raise PolicyError(f"platform {platform!r} not allowed; allowed: {sorted(allow)}")
+        # P1-7 修复（2026-12-19 审查批1）：PolicyError 需 (code, message) 两参，
+        # 原单参 f-string 会抛 TypeError 而非策略错误。
+        raise PolicyError(
+            "platform_forbidden",
+            f"platform {platform!r} not allowed; allowed: {sorted(allow)}",
+        )
 
     aid = audit_id()
     rec = {
