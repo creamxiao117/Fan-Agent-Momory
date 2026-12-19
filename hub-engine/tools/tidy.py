@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from common.frontmatter import read_card, write_card
+from common.frontmatter import read_card, write_card_atomic
 from sync import append_log
 
 
@@ -19,7 +19,7 @@ def archive(root: Path, rel_path: str, reason: str = "") -> Path:
     rel_dir = src.parent.relative_to(root)
     dst = root / "archive" / rel_dir / src.name
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text(write_card(card), encoding="utf-8")
+    write_card_atomic(card, dst)
     src.unlink()
     append_log(root, "tidy", f"归档 {rel_path}（{reason or '未说明'}）")
     return dst

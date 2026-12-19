@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from common.frontmatter import parse_card, write_card
+from common.frontmatter import parse_card, write_card_atomic
 from scripts.bootstrap_hub import bootstrap
 from sync import append_log, confirm_rule, ingest
 
@@ -22,7 +22,7 @@ reuse_count: 0
 {body}
 """)
     p = d / name
-    p.write_text(write_card(card), encoding="utf-8")
+    write_card_atomic(card, p)
     return p
 
 

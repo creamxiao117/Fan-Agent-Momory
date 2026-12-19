@@ -39,6 +39,7 @@ _DIR_TO_TYPE = {
 }
 
 from common.constants import HUMAN_REQUIRED_TYPES
+from common.frontmatter import write_text_lf
 
 
 def _dir_to_type(dir_name: str) -> str | None:
@@ -158,7 +159,7 @@ def _write_patch(root: Path, fixed_list: list[tuple[str, list[str]]], failed_lis
         lines += ["", "## 修复失败（需人工）"]
         for p in failed_list:
             lines.append(f"- {p}")
-    patch_file.write_text("\n".join(lines), encoding="utf-8")
+    write_text_lf(patch_file, "\n".join(lines))
 
 
 def run_fix(root: Path, *, dry_run: bool = False) -> dict:

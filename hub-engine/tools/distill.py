@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from common.frontmatter import parse_card, today_iso, write_card
+from common.frontmatter import parse_card, today_iso, write_card_atomic
 from common.vector import cosine, vector
 from sync import append_log
 
@@ -65,7 +65,7 @@ reuse_count: 0
 {body}
 """)
         p = out_dir / f"candidate-{i}.md"
-        p.write_text(write_card(card), encoding="utf-8")
+        write_card_atomic(card, p)
         written.append(p)
 
     if written:

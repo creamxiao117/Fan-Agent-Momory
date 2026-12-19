@@ -34,6 +34,7 @@ if str(_HUB_ENGINE) not in sys.path:
 _LOCAL_TZ = timezone(timedelta(hours=+8))
 
 from common.constants import HUMAN_REQUIRED_TYPES
+from common.frontmatter import write_text_lf
 
 
 def _extract_cn_keywords(query: str, max_words: int = 6) -> list[str]:
@@ -98,7 +99,7 @@ def _generate_p0_draft(root: Path, query: str, keywords: list[str]) -> Path:
     drafts_dir = root / ".sync" / "drafts" / f"{platform}_draft"
     drafts_dir.mkdir(parents=True, exist_ok=True)
     draft_path = drafts_dir / f"sleep-{slug}.md"
-    draft_path.write_text(frontmatter + body, encoding="utf-8")
+    write_text_lf(draft_path, frontmatter + body)
     return draft_path
 
 
@@ -217,7 +218,7 @@ def main() -> int:
             f"P1 补 tag: {total_p1} 次",
             f"P0 生成草稿: {total_p0} 张",
         ]
-        patch_file.write_text("\n".join(lines), encoding="utf-8")
+        write_text_lf(patch_file, "\n".join(lines))
 
     return 0
 

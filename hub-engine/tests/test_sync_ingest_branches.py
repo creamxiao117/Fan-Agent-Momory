@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 import sync as sync_mod
-from common.frontmatter import parse_card, write_card
+from common.frontmatter import parse_card, write_card_atomic
 from scripts.bootstrap_hub import bootstrap
 from sync import ingest
 
@@ -51,7 +51,7 @@ def _make_draft(
     card = parse_card(
         f"---\ntype: {ctype}\ntags:\n  - test\nupdated: 2026-08-17\nstatus: {status}\nreuse_count: 0\n---\n{body}\n"
     )
-    p.write_text(write_card(card), encoding="utf-8")
+    write_card_atomic(card, p)
     return p
 
 

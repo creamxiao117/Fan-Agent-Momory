@@ -329,5 +329,29 @@ def card_title(path: Path) -> str | None:
     return None
 
 
+def write_text_lf(path: Path | str, text: str, encoding: str = "utf-8") -> None:
+    """以 LF 换行落盘文本（等价 open(path, "w", newline="\\n")）。
+
+    LF 唯一口径（2026-12-19 审查批 3 · CRLF 根治）：Windows 上 text mode 的
+    write_text/open 默认 newline=None → \\n 被翻译成 \\r\\n（663 个跟踪文件被污染
+    的前车之鉴；2026-10-05 _append_log、2026-11-21 _bump_reuse 两轮修复后又漏 13 处）。
+    所有 .md 写点必须显式 newline="\\n"，或走本 helper / write_card_atomic——
+    禁止逐点裸补（会漂移复发），由 tests/test_p1_crlf_batch3.py 源码扫描门禁看守。
+    """
+    p = Path(path)
+    with open(p, "w", encoding=encoding, newline="\n") as f:
+        f.write(text)
+
+
 def save_card(card: Card, path: Path) -> None:
-    path.write_text(write_card(card), encoding="utf-8")
+    # P1-1 修复（2026-12-19 审查批 3）：LF 唯一口径，见 write_text_lf docstring。
+    write_text_lf(path, write_card(card))
+
+
+def write_card_atomic(card: Card, path: Path) -> None:
+    """渲染卡片并落盘（LF 唯一口径），替代各写点「write_text 直接包 write_card」的裸形态。
+
+    注：「atomic」指 LF 口径序列化 + 统一写入口（源码扫描门禁看守防复发），
+    非崩溃原子（崩溃原子性由 .sync 单写者锁另行保障）。
+    """
+    write_text_lf(path, write_card(card))

@@ -23,7 +23,7 @@ from common.frontmatter import (
     today_iso,
     try_read_card,
     validate_card,
-    write_card,
+    write_card_atomic,
 )
 from common.vector import cosine, vector
 from tools.dedup import candidates as dedup_candidates
@@ -722,7 +722,7 @@ def _move_non_authority_draft(root: Path, p: Path, card, stat: dict) -> None:
     if target_dir_name in DEFAULT_GRADE_BY_DIR and not str(card.extra.get("grade") or "").strip():
         card.extra["grade"] = DEFAULT_GRADE_BY_DIR[target_dir_name]
         card.extra.setdefault("evidence", infer_evidence(card.extra, card.body))
-        dst.write_text(write_card(card), encoding="utf-8")
+        write_card_atomic(card, dst)
         p.unlink()
     else:
         shutil.move(str(p), str(dst))
@@ -894,7 +894,7 @@ def _handle_duplicate_draft(root: Path, platform: str, p: Path, card, cands: lis
             if card.type != "blueprint":
                 card.status = "active"
             dst_c.parent.mkdir(parents=True, exist_ok=True)
-            dst_c.write_text(write_card(card), encoding="utf-8")
+            write_card_atomic(card, dst_c)
             stat["promoted"] += 1
             stat["promoted_names"].append(p.name)
             _append_log(root, "ingest", f"LLM 判 create 高置信，自动入区：{p.name}")
@@ -929,7 +929,7 @@ def _stage_pending_draft(root: Path, p: Path, card, stat: dict) -> None:
     pending = root / ".sync" / "pending"
     pending.mkdir(parents=True, exist_ok=True)
     card.status = "candidate"
-    (pending / p.name).write_text(write_card(card), encoding="utf-8")
+    write_card_atomic(card, pending / p.name)
     stat["pending"] += 1
     _append_log(root, "ingest", f"新规则待确认：{p.name}")
     record_diff(
@@ -982,7 +982,7 @@ def _promote_or_conflict_draft(root: Path, platform: str, p: Path, card, stat: d
     if not str(card.extra.get("evidence") or "").strip():
         card.extra["evidence"] = infer_evidence(card.extra, card.body)
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text(write_card(card), encoding="utf-8")
+    write_card_atomic(card, dst)
     stat["promoted"] += 1
     stat["promoted_names"].append(p.name)
     _append_log(root, "ingest", f"自动入区：{p.name}")
@@ -1134,7 +1134,7 @@ def confirm_rule(root: Path, name: str, from_conflicts: bool = False) -> Path:
         if dst.exists():
             raise FileExistsError(f"权威区已存在同名卡，未覆盖：{dst}")
         dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_text(write_card(card), encoding="utf-8")
+        write_card_atomic(card, dst)
         src.unlink()
         # 决策留痕文件：伴生名是 `{platform}_{stem}.pred.json`（**无 .md**，见
         # `_write_dedup_prediction`）⇒ 用 with_suffix 换后缀，勿拼 `.md.pred.json`。

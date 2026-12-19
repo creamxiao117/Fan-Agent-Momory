@@ -7,7 +7,7 @@ from pathlib import Path
 
 import yaml
 
-from common.frontmatter import parse_card, write_card
+from common.frontmatter import parse_card, write_card_atomic
 from engine import main
 from scripts.bootstrap_hub import bootstrap
 from tools.platform_bridge import (
@@ -73,7 +73,7 @@ reuse_count: 0
     )
     p = root / sub / f"{name}.md"
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(write_card(card), encoding="utf-8")
+    write_card_atomic(card, p)
 
 
 # ---------- Adapter 解析 / 渲染 ----------

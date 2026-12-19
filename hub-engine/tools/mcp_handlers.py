@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from common.frontmatter import Card, today_iso, try_read_card, write_card
+from common.frontmatter import Card, today_iso, try_read_card, write_card_atomic
 from tools.compress import compress_card_text
 from tools.mcp_audit import append_query_log, audit_id
 from tools.mcp_policy import (
@@ -687,7 +687,7 @@ def hub_ingest_candidate(
         body=body.strip(),
         extra={"source": f"mcp/{platform}"},
     )
-    path.write_text(write_card(card), encoding="utf-8")
+    write_card_atomic(card, path)
     aid = audit_id()
     append_query_log(
         root,

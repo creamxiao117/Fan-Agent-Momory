@@ -199,7 +199,7 @@ def auto_apply_p1_tags(root: Path, hub_root: Path) -> dict:
         read_card,
         today_iso,
         validate_card,
-        write_card,
+        write_card_atomic,
     )
     from sync import GIT_ID, _append_log, _git, _WriteLock
     from tools.memory_diff import record as record_diff
@@ -267,7 +267,7 @@ def auto_apply_p1_tags(root: Path, hub_root: Path) -> dict:
                         }
                     )
                     continue
-                card.path.write_text(write_card(fresh), encoding="utf-8")
+                write_card_atomic(fresh, card.path)
                 rel = card.path.relative_to(hub_root).as_posix()
                 dirty.add(rel)
                 added_total.extend(new_tags)

@@ -8,7 +8,7 @@ _HUB_ENGINE = Path(__file__).resolve().parent.parent
 if str(_HUB_ENGINE) not in sys.path:
     sys.path.insert(0, str(_HUB_ENGINE))
 
-from common.frontmatter import parse_card, today_iso, write_card  # noqa: E402
+from common.frontmatter import parse_card, today_iso, write_card_atomic  # noqa: E402
 from scripts.bootstrap_hub import bootstrap  # noqa: E402
 from sync import append_log, confirm_rule, ingest  # noqa: E402
 from tools.retrieve import retrieve  # noqa: E402
@@ -44,7 +44,7 @@ def run_demo(root: str | Path) -> dict:
     card.type = "rule"
     card.tags = ["autocad", "dll-lock"]
     card.status = "candidate"
-    rule_draft.write_text(write_card(card), encoding="utf-8")
+    write_card_atomic(card, rule_draft)
 
     stat = ingest(root, "code")
     assert stat["pending"] == 1, stat
@@ -71,7 +71,7 @@ reuse_count: 0
 """)
     insight.type = "project"
     qwb = root / ".sync" / "drafts" / "code_draft" / "query-writeback.md"
-    qwb.write_text(write_card(insight), encoding="utf-8")
+    write_card_atomic(insight, qwb)
     ingest(root, "code")  # project 属权威区低风险 → 自动入区仅记日志（2026-09-02 口径：exp 已退出权威区）
 
     return {"confirmed": dst.name, "hits": [h.path.name for h in hits]}

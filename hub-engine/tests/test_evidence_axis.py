@@ -75,12 +75,12 @@ def _card(type_: str = "exp", body: str = "正文"):
 
 
 def _draft(root, name, card):
-    from common.frontmatter import write_card
+    from common.frontmatter import write_card_atomic
 
     d = root / ".sync" / "drafts" / "pi_draft"
     d.mkdir(parents=True, exist_ok=True)
     p = d / name
-    p.write_text(write_card(card), encoding="utf-8")
+    write_card_atomic(card, p)
     return p
 
 

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from common.config import HubConfig
-from common.frontmatter import Card, parse_card, today_iso, write_card
+from common.frontmatter import Card, parse_card, today_iso, write_card_atomic
 from sync import _authority_cards, _find_duplicate, _WriteLock, append_log
 
 # ---------- 规则档位 rule_profile（2026-12-15）---------------------------------------
@@ -409,7 +409,7 @@ def pull(root: Path, platform: str, dry_run: bool = False) -> dict:
             for kind, name, card in plans:
                 dst = (conflict_dir if kind == "conflict" else draft_dir) / name
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_text(write_card(card), encoding="utf-8")
+                write_card_atomic(card, dst)
             state["pulled"] = sorted(done_fps)
             _write_state(root, platform, state)
             append_log(root, "pull", f"{platform} → {len(plans)} 条候选")
