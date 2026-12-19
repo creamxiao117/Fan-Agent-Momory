@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common.proc import run_utf8  # noqa: E402  (需先 sys.path.insert)
+from scripts.patrol.core import resolve_python  # noqa: E402  (需先 sys.path.insert)
 
 
 def cmd_gate(args) -> int:
@@ -43,12 +44,12 @@ def cmd_gate(args) -> int:
         return 2
 
     if not args.skip_pytest:
-        steps["pytest"] = ([sys.executable, "-m", "pytest", "-q"], 11)
+        steps["pytest"] = ([resolve_python(engine_dir), "-m", "pytest", "-q"], 11)
     if not args.skip_ruff:
-        steps["ruff"] = ([sys.executable, "-m", "ruff", "check", "."], 12)
+        steps["ruff"] = ([resolve_python(engine_dir), "-m", "ruff", "check", "."], 12)
     if not args.skip_vector:
         argv = [
-            sys.executable,
+            resolve_python(engine_dir),  # P1-4：钉到 .venv（2026-12-19 审查批4）
             str(engine_dir / "scripts" / "vector_bench.py"),
             "--real",
             str(root),

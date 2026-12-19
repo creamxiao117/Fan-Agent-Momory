@@ -50,7 +50,7 @@ _HUB_ENGINE_DIR = Path(__file__).resolve().parents[2]
 if str(_HUB_ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(_HUB_ENGINE_DIR))
 
-from scripts.patrol.core import StepResult, _run_cmd  # noqa: E402
+from scripts.patrol.core import StepResult, _run_cmd, resolve_python  # noqa: E402
 from scripts.patrol.steps import (  # noqa: E402
     _check_config_integrity,
     _check_file_integrity,
@@ -164,19 +164,20 @@ def _step_reconcile(root: Path, engine_dir: Path) -> StepResult:
     三步，并**新增**能力实测态与模块台账的 `--check`（M0 的两个产物）。
     """
     results = [_step_router_sync(root, engine_dir)]
+    py = resolve_python(engine_dir)  # P1-4：钉到 .venv（2026-12-19 审查批4，防裸解释器假红/假跳）
     checks = (
-        ("platform_healthcheck", [sys.executable, "-m", "scripts.platform_healthcheck", "--root", str(root)]),
+        ("platform_healthcheck", [py, "-m", "scripts.platform_healthcheck", "--root", str(root)]),
         (
             "capability_reconcile",
-            [sys.executable, "-m", "scripts.capability_reconcile", "--root", str(root)],
+            [py, "-m", "scripts.capability_reconcile", "--root", str(root)],
         ),
-        ("capability_scan", [sys.executable, "-m", "scripts.capability_scan", "--check"]),
-        ("inventory", [sys.executable, "-m", "scripts.inventory", "--check"]),
+        ("capability_scan", [py, "-m", "scripts.capability_scan", "--check"]),
+        ("inventory", [py, "-m", "scripts.inventory", "--check"]),
         # 任务级能力的**残留检测**（M3/Task 21）：task scope 装了但未结算 → warn。
         # 这是"临时装 → 永久装"退化的唯一防线。
         (
             "task_caps_residue",
-            [sys.executable, "-m", "scripts.task_capability", "residue", "--root", str(root)],
+            [py, "-m", "scripts.task_capability", "residue", "--root", str(root)],
         ),
         # 去重链**退化检测**（2026-11-02 补）：LLM 输出坏掉 ⇒ 静默降级 review ⇒
         # 草稿全进冲突区、产出率塌陷（2026-10-06~10-12 真实发生：51 张卡全判 review，
@@ -184,7 +185,7 @@ def _step_reconcile(root: Path, engine_dir: Path) -> StepResult:
         # 判定源 = `.sync/state/dedup_stats.jsonl`（每次去重判决 append 一行）。
         (
             "dedup_stats",
-            [sys.executable, "-m", "scripts.query_report", "--dedup", "--root", str(root)],
+            [py, "-m", "scripts.query_report", "--dedup", "--root", str(root)],
         ),
     )
     for name, argv in checks:
@@ -209,7 +210,7 @@ def _step_reconcile(root: Path, engine_dir: Path) -> StepResult:
 
 def _step_secret_sentry(root: Path, engine_dir: Path) -> StepResult:
     rc, out, err = _run_cmd(
-        [sys.executable, "-m", "scripts.secret_sentry", "--root", str(root), "--quiet"],
+        [resolve_python(engine_dir), "-m", "scripts.secret_sentry", "--root", str(root), "--quiet"],
         cwd=engine_dir,
         timeout=180,
     )
@@ -229,7 +230,7 @@ def _step_encoding(root: Path, engine_dir: Path) -> StepResult:
     """全库编码/行尾卫生（第五道「行尾卫生」检查在此每天跑一遍，不依赖提交）。"""
     script = engine_dir / "scripts" / "check_encoding.py"
     rc, out, err = _run_cmd(
-        [sys.executable, str(script), str(engine_dir.parent / "AgentMemoryHub"), str(engine_dir)],
+        [resolve_python(engine_dir), str(script), str(engine_dir.parent / "AgentMemoryHub"), str(engine_dir)],
         cwd=engine_dir,
         timeout=180,
     )
@@ -260,7 +261,7 @@ def _step_tests(root: Path, engine_dir: Path) -> StepResult:
 def _step_snapshot(root: Path, engine_dir: Path) -> StepResult:
     """**唯一产物步**：写 `retro/snapshot-<date>.json` + `retro/daily-<date>.md`，并清理 30 天前。"""
     rc, out, err = _run_cmd(
-        [sys.executable, str(engine_dir / "engine.py"), "status", "--root", str(root), "--json"],
+        [resolve_python(engine_dir), str(engine_dir / "engine.py"), "status", "--root", str(root), "--json"],
         cwd=engine_dir,
         timeout=120,
     )

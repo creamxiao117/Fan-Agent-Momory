@@ -46,13 +46,19 @@ def _patched(monkeypatch, calls: list) -> None:
 
 
 def test_gate_steps_run_from_engine_root(monkeypatch):
-    """三步子进程的 cwd 都必须是 hub-engine 根，而不是 commands/。"""
+    """三步子进程的 cwd 都必须是 hub-engine 根，而不是 commands/。
+
+    P1-4（2026-12-19 审查批4）后 gate 步骤解释器经 resolve_python 钉到 .venv，
+    其内部 `-c "import pytest"` 探测子进程也会被 _patched 捕获；探测不是门禁
+    步骤、无 cwd 语义 ⇒ 只断言带 cwd 的门禁步骤调用，并钉死数量 3
+    （比原 assert calls 更严：步骤漏跑也会红）。"""
     calls: list = []
     _patched(monkeypatch, calls)
 
     assert cmd_gate(_args()) == 0
-    assert calls, "三步都未被调用"
-    for argv, kwargs in calls:
+    step_calls = [(a, k) for a, k in calls if "cwd" in k]
+    assert len(step_calls) == 3, f"应有 3 个门禁步骤调用，实得 {len(step_calls)}：{calls}"
+    for argv, kwargs in step_calls:
         assert Path(kwargs["cwd"]) == ENGINE_ROOT, argv
 
 

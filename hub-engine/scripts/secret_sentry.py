@@ -136,43 +136,52 @@ def _looks_like_secret(value: str) -> bool:
     return letters >= 8
 
 
-def _load_known_keys(root: Path) -> list[str]:
-    """provider_keys.yaml 中的**真值**（合法存储点，但不得进任何卡片）。"""
+def _load_known_keys(root: Path) -> tuple[list[str], str | None]:
+    """provider_keys.yaml 中的**真值**（合法存储点，但不得进任何卡片）。
+
+    P1-3 修复（2026-12-19 审查批4）：返回 (keys, degraded_reason)。原三重 fail-open
+    （ImportError / 解析异常均静默 return []）⇒ known-key 比对通道死掉仍渲染
+    「✓ 干净」= 假绿。文件缺席是合法状态（reason=None）；yaml 不可用 / 配置损坏
+    必须上浮降级原因，由 _render 显式呈现。
+    """
     path = root / "provider_keys.yaml"
     if not path.is_file():
-        return []
+        return [], None
     try:
         import yaml  # 延迟导入：仅在需要时
     except ImportError:
-        return []
+        return [], "PyYAML 不可用（ImportError）⇒ known-key 通道降级"
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except Exception:
-        return []
+    except Exception as e:  # noqa: BLE001 —— 降级原因要带上原始异常
+        return [], f"provider_keys.yaml 解析失败（{type(e).__name__}: {e}）⇒ known-key 通道降级"
     out: list[str] = []
     for value in data.values():
         if isinstance(value, str) and value.strip():
             out.append(value.strip())
-    return out
+    return out, None
 
 
-def _load_local_keys(root: Path) -> list[str]:
+def _load_local_keys(root: Path) -> tuple[list[str], str | None]:
     """配置中的本地嵌入 key。
 
     旧实现把一个 key **硬编码进脚本**——现已过期（配置改为 `lm-studio` 占位），
     但那个值仍遗留在一张卡片里。改为**动态读配置**：配置变，本检查跟着变。
+
+    P1-3 修复（2026-12-19 审查批4）：同 _load_known_keys，返回 (keys, degraded_reason)，
+    fail-open 改显式降级。
     """
     path = root / "system" / "config.yaml"
     if not path.is_file():
-        return []
+        return [], None
     try:
         import yaml
     except ImportError:
-        return []
+        return [], "PyYAML 不可用（ImportError）⇒ local-embed-key 通道降级"
     try:
         cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except Exception:
-        return []
+    except Exception as e:  # noqa: BLE001
+        return [], f"system/config.yaml 解析失败（{type(e).__name__}: {e}）⇒ local-embed-key 通道降级"
     out: list[str] = []
     for section in ("embed", "llm", "chat"):
         block = cfg.get(section)
@@ -181,7 +190,7 @@ def _load_local_keys(root: Path) -> list[str]:
             # 占位值（如本地服务的 `lm-studio`）不是密钥，跳过
             if key and _looks_like_secret(key):
                 out.append(key)
-    return out
+    return out, None
 
 
 def _is_authority(path: Path, root: Path) -> bool:
@@ -200,12 +209,21 @@ def _redact(value: str, keep: int = 4) -> str:
     return f"{value[:keep]}...{value[-keep:]}"
 
 
-def _scan(root: Path) -> tuple[list[dict], list[dict]]:
-    """遍历全部 .md，返回 (高危, 低危)。"""
+def _scan(root: Path) -> tuple[list[dict], list[dict], list[str]]:
+    """遍历全部 .md，返回 (高危, 低危, 降级原因清单)。
+
+    P1-3 修复（2026-12-19 审查批4）：比对通道因 yaml 不可用 / 配置损坏而失效时，
+    降级原因随结果上浮（原静默吞掉 ⇒「干净」可能是假绿）。
+    """
     high: list[dict] = []
     low: list[dict] = []
-    known_keys = _load_known_keys(root)
-    local_keys = _load_local_keys(root)
+    degraded: list[str] = []
+    known_keys, r1 = _load_known_keys(root)
+    if r1:
+        degraded.append(f"known-key：{r1}")
+    local_keys, r2 = _load_local_keys(root)
+    if r2:
+        degraded.append(f"local-embed-key：{r2}")
 
     for path in sorted(root.rglob("*.md")):
         try:
@@ -257,13 +275,14 @@ def _scan(root: Path) -> tuple[list[dict], list[dict]]:
                     "match": _redact(candidate),
                 }
                 (high if authority else low).append(entry)
-    return high, low
+    return high, low, degraded
 
 
-def _render(root: Path, high: list[dict], low: list[dict]) -> str:
+def _render(root: Path, high: list[dict], low: list[dict], degraded: list[str]) -> str:
     """渲染日报正文。"""
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")  # noqa: DTZ005
-    status = "高危" if high else ("低危" if low else "干净")
+    # P1-3：有降级在就不许宣称「干净」（假绿根治），状态行显式标「降级」。
+    status = "高危" if high else ("低危" if low else ("降级" if degraded else "干净"))
     lines = [
         "# 凭证泄漏巡检日报",
         "",
@@ -276,7 +295,12 @@ def _render(root: Path, high: list[dict], low: list[dict]) -> str:
         f"扫描中枢：{root}",
         "",
     ]
-    if not high and not low:
+    if degraded:
+        lines.append("⚠️ 降级警示：以下比对通道不可用，扫描不完整 —— 未检出 ≠ 无泄漏：")
+        for reason in degraded:
+            lines.append(f"  - {reason}")
+        lines.append("")
+    if not high and not low and not degraded:
         lines.append("✓ 干净：未发现凭证泄漏。")
     if high:
         lines.append(f"【高危】{len(high)} 处（权威区命中即可被检索，视为真实泄漏）")
@@ -307,8 +331,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[error] 中枢根不存在：{root}", file=sys.stderr)
         return 2
 
-    high, low = _scan(root)
-    body = _render(root, high, low)
+    high, low, degraded = _scan(root)
+    body = _render(root, high, low, degraded)
+    # P1-3：降级同时上浮到 stderr（消费方即使只看退出码/终端也能看到警示）。
+    for reason in degraded:
+        print(f"[warn] 扫描降级：{reason}", file=sys.stderr)
 
     if not args.quiet:
         print(body)

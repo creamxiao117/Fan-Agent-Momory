@@ -305,8 +305,9 @@ def _step_router_sync(root: Path, engine_dir: Path) -> StepResult:
             exit_code=0,
             output="⏭️ router_sync.py 不存在，跳过",
         )
+    py = resolve_python(engine_dir)  # P1-4：钉到 .venv（2026-12-19 审查批4，防裸解释器假红）
     exit_code, stdout, stderr = _run_cmd(
-        [sys.executable, str(sync_script), "--root", str(root)],
+        [py, str(sync_script), "--root", str(root)],
         cwd=engine_dir,
         timeout=60,
     )
@@ -341,6 +342,7 @@ def _step_vector_regression(root: Path, engine_dir: Path) -> StepResult:
             exit_code=0,
             output="⏭️ vector_bench.py 不存在，跳过",
         )
+    py = resolve_python(engine_dir)  # P1-4：钉到 .venv（2026-12-19 审查批4）
     exit_code, stdout, stderr = _run_cmd(
         # `--fail-below 0.8`：**此前被遗漏**，导致本步骤恒 exit 0（即使命中率 50% 也判 pass，
         # 即 2026-09-23 记录的「每日巡检门禁失效」归因）。
@@ -348,7 +350,7 @@ def _step_vector_regression(root: Path, engine_dir: Path) -> StepResult:
         # ⚠️ 阈值必须先修好夹具才能加（2026-09-24 已一并修）：夹具曾指向两张已归档卡，
         # 上限卡在 4/6=67% ⇒ 若当时就加 0.8，本步骤会**永久红灯**。
         # 夹具改正后实测融合命中率 100%，阀値 0.8 留有 1 条余量。
-        [sys.executable, str(bench_script), "--real", str(root), "--fail-below", "0.8"],
+        [py, str(bench_script), "--real", str(root), "--fail-below", "0.8"],
         cwd=engine_dir,
         timeout=120,
     )
@@ -382,8 +384,9 @@ def _step_hub_review(root: Path, engine_dir: Path) -> StepResult:
             exit_code=0,
             output="⏭️ hub_review_today.py 不存在，跳过",
         )
+    py = resolve_python(engine_dir)  # P1-4：钉到 .venv（2026-12-19 审查批4）
     exit_code, stdout, stderr = _run_cmd(
-        [sys.executable, str(review_script), "--root", str(root)],
+        [py, str(review_script), "--root", str(root)],
         cwd=engine_dir,
         timeout=30,
     )
@@ -447,7 +450,7 @@ def _step_freshness_check(root: Path, engine_dir: Path) -> StepResult:
     try:
         r = run_utf8(
             [
-                sys.executable,
+                resolve_python(engine_dir),  # P1-4：钉到 .venv（2026-12-19 审查批4）
                 str(script),
                 "--hub-root",
                 str(root),
@@ -533,8 +536,9 @@ def _step_auto_fix_lint(root: Path, engine_dir: Path) -> StepResult:
             status="skip",
             output="⏭️ auto_fix_lint.py 不存在，跳过",
         )
+    py = resolve_python(engine_dir)  # P1-4：钉到 .venv（2026-12-19 审查批4）
     exit_code, stdout, stderr = _run_cmd(
-        [sys.executable, str(fix_script), "--root", str(root)],
+        [py, str(fix_script), "--root", str(root)],
         cwd=engine_dir,
         timeout=60,
     )
@@ -559,8 +563,9 @@ def _step_auto_pytest_fix(root: Path, engine_dir: Path) -> StepResult:
             status="skip",
             output="⏭️ auto_pytest_env_fix.py 不存在，跳过",
         )
+    py = resolve_python(engine_dir)  # P1-4：钉到 .venv（2026-12-19 审查批4）
     exit_code, stdout, stderr = _run_cmd(
-        [sys.executable, str(fix_script), "--root", str(root)],
+        [py, str(fix_script), "--root", str(root)],
         cwd=engine_dir,
         # 外层超时必须 **大于** 脚本内部的 pytest 超时（auto_pytest_env_fix.py 用 180s），
         # 否则外层永远先超时（2026-09-23 实测：外层 120s vs 内层 180s）。
@@ -586,8 +591,9 @@ def _step_auto_review_today(root: Path, engine_dir: Path) -> StepResult:
             status="skip",
             output="⏭️ auto_review_today.py 不存在，跳过",
         )
+    py = resolve_python(engine_dir)  # P1-4：钉到 .venv（2026-12-19 审查批4）
     _exit_code, stdout, stderr = _run_cmd(
-        [sys.executable, str(fix_script), "--root", str(root)],
+        [py, str(fix_script), "--root", str(root)],
         cwd=engine_dir,
         timeout=30,
     )

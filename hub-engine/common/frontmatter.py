@@ -147,7 +147,9 @@ def infer_evidence(extra: dict, body: str) -> str:
     判定只看**结构标记**，不看散文措辞（v1 用散文关键词实测精度不足：
     「引用别人的结论」「规则陈述（必须 X）」会被误判 ⇒ 已收窄）：
       - T1：frontmatter 显式 `evidence: t1` / 有「T1」小节**且节内有实质证据** / 出现沙盒路径
-      - measured：有**验证类小节标题**且节内有**结果形态**，或全文出现**强结果形态**
+      - measured：有**验证类小节标题**且正文出现**结果形态**
+        （P1-2 修复 2026-12-19 审查批4：原第二析取项在行过滤后恒真 ⇒ 小节条件
+        形同虚设，散文里一句结果形态也判 measured；已删，判定只看结构标记）
       - 其余：none
     """
     text = body or ""
@@ -164,7 +166,7 @@ def infer_evidence(extra: dict, body: str) -> str:
             continue
         if _EV_REQUIREMENT.search(line):
             continue  # 「必须跑通」= 要求，不是记录
-        if has_section or _EV_RESULT.search(line):
+        if has_section:  # P1-2：小节条件是 measured 的必要条件（原恒真析取项已删）
             return "measured"
     return "none"
 
