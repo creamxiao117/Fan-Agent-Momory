@@ -2,6 +2,13 @@
 
 按轮次（R1…）追加；每条含巡检/门禁结果、决策与进行中的事项。当前状态见 `WORK.md`。
 
+## [2026-12-19] R38 | 审查修复 P1×9 + P2×5 全部完成（批 1–5）· 提交 `7d16fa4` / `532369d` / `da01337` / `d0285e6` / `885edca`
+
+- 批 5（P2 假绿 ×5）：`status.py` 畸形 hit_count 容错（先解析后计数，坏行跳过不崩系统计）；`lint()` 坏配置上浮 `platform_memory_config_error`（YAMLError 系错误串带基类名，`ParserError` 等子类可辨识）+ `cmd_lint` 显式打印；**13 处**追加写补 `newline="\n"`（报告只点 1 处，类修）；`load_engine_config` 可选 `hub_root`（显式 root 优先于硬推路径）；P2-3 三脚本核实 2026-11-21 已修 ⇒ 转回归钉桩。
+- 验证：全量 **1084 passed**（基线 1076 + 新增 8）；`engine.py lint` 905 卡 exit 0；ruff 全绿；提交门禁 code+text 全绿。
+- 踩坑记录：工作区 `common/config.py` 等文件为 **CRLF**（此前文本模式探测 CR=0 属假结论）⇒ 补丁脚本须按文件检测换行符并保留原风格写回，不得整体转 LF（renormalize 待拍板）；`test_lint_returns_full_shape` 钉住 `lint()` 返回形状 ⇒ 新增键须同步登记。
+- 待拍板：663 个 CRLF 受污染文件（中枢 519 + 根仓 144）是否执行 `git add --renormalize`，交用户决策。
+
 ## [2026-11-21] R37-b | 实施 D1–D6 修复（用户拍板 D5 选①）· 提交 `7173a3e` / `5bf4741` / `e41b80c`
 
 - **决策单先行**（纪律要求）：`docs/compose/plans/2026-11-21-hub-read-side-path-drift-fix.md`
