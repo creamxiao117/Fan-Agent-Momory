@@ -216,6 +216,22 @@ def lint(root: Path) -> dict:
         if age > STALE_DAYS and card.status == "active":
             stale.append({"name": p.name, "dir": sub, "updated": card.updated})
     total = sum(1 for _ in _all_cards(root))
+    # P2-2（2026-12-19 审查）：平台记忆体检失败必须显式上浮进报告（不再静默返回空造成假绿）；
+    # ratchet 先查——坏配置由其抛 YAMLError，residue 的降级同被此 except 捕获
+    pm_err = None
+    pm_residue = []
+    pm_ratchet = []
+    try:
+        pm_ratchet = check_platform_memory_ratchet(root)
+        pm_residue = find_platform_memory_residue(root)
+    except Exception as e:
+        # P2-2：YAMLError 系的错误串必须带基类名——ParserError/ScannerError 等子类名
+        # 不含 "YAMLError"，下游无法识别故障类别（契约：err 串须可辨识为 YAML 解析失败）
+        if "YAMLError" in [b.__name__ for b in type(e).__mro__[:5]]:
+            pm_err = f"YAMLError({type(e).__name__}): {e}"
+        else:
+            pm_err = f"{type(e).__name__}: {e}"
+        pm_residue, pm_ratchet = [], []
     return {
         "orphans": [str(p) for p in find_orphans(root)],
         "ghosts": find_index_ghosts(root),
@@ -224,8 +240,9 @@ def lint(root: Path) -> dict:
         "invalid": invalid,
         "schema_drift": find_schema_drift(root),
         "type_dir_mismatch": find_type_dir_mismatch(root),
-        "platform_memory_residue": find_platform_memory_residue(root),
-        "platform_memory_ratchet": check_platform_memory_ratchet(root),
+        "platform_memory_residue": pm_residue,
+        "platform_memory_ratchet": pm_ratchet,
+        "platform_memory_config_error": pm_err,
         "notes": f"共检查 {total} 张卡片",
     }
 
@@ -327,12 +344,11 @@ def check_platform_memory_ratchet(root: Path) -> list[dict]:
     降下来以后请手动/脚本把棘轮改小（可跑 `python -m scripts.memory_ratchet --tighten`）。
     """
     root = Path(root)
-    try:
-        from common.config import load_yaml
+    from common.config import load_yaml
 
-        data = load_yaml(root / "hub.config.yaml")
-    except Exception:
-        return []
+    # P2-2（2026-12-19 审查）：strict 解析——坏 hub.config.yaml 必须抛 YAMLError 上浮，
+    # 不再静默返回空造成假绿（lint() 捕获进报告，cmd_lint 打印）
+    data = load_yaml(root / "hub.config.yaml", strict=True)
     ratchet = ((data.get("platforms_global") or {}).get("memory_char_ratchet")) or {}
     out: list[dict] = []
     for plat, path in _platform_memory_files(root):

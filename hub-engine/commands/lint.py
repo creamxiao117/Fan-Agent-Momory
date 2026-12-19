@@ -15,6 +15,10 @@ def cmd_lint(args) -> int:
     from tools.lint import lint
 
     report = lint(Path(args.root))
+    # P2-2（2026-12-19 审查）：平台记忆体检降级必须显式打印（退出码契约不变：不计入 unhealthy）
+    pm_err = report.get("platform_memory_config_error")
+    if pm_err:
+        print(f"[warn] hub.config.yaml 解析失败，平台记忆体检降级：{pm_err}")
     print("孤儿页:", report["orphans"])
     print("幽灵登记:", report["ghosts"])
     print("hook漂移:", [h["name"] for h in report["hooks"]])

@@ -43,7 +43,7 @@ def runlog_path(skillhub_root: Path) -> Path:
 def append_record(skillhub_root: Path, record: dict) -> Path:
     """追加一条记录到 JSONL。"""
     p = runlog_path(skillhub_root)
-    with open(p, "a", encoding="utf-8") as f:
+    with open(p, "a", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
     return p
 

@@ -747,7 +747,7 @@ def hub_announce(
     rel = ".sync/announcements.jsonl"
     p_path = root / rel
     p_path.parent.mkdir(parents=True, exist_ok=True)
-    with p_path.open("a", encoding="utf-8") as f:
+    with p_path.open("a", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + chr(10))
 
     append_query_log(

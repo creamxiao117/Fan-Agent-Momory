@@ -132,7 +132,7 @@ def append_ledger(root: Path, action: str, skill: str, project: str, *, ok: bool
         "ok": ok,
         "detail": detail[:200],
     }
-    with open(p, "a", encoding="utf-8") as f:
+    with open(p, "a", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 

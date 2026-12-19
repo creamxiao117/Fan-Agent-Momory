@@ -237,7 +237,7 @@ def main():
         "ts": int(datetime.now(timezone.utc).timestamp()),
         "results": [{"platform": r["platform"], "status": r["status"]} for r in results],
     }
-    with open(ledger, "a", encoding="utf-8") as fh:
+    with open(ledger, "a", encoding="utf-8", newline="\n") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
     red_count = sum(1 for r in results if r["status"] == "RED")
     return 1 if red_count else 0

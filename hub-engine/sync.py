@@ -493,7 +493,7 @@ def _record_commit(root: Path, parent_sha: str, new_sha: str, intent: str) -> No
         "action": "commit",
     }
     try:
-        with ledger.open("a", encoding="utf-8") as f:
+        with ledger.open("a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except OSError as e:
         import warnings
@@ -659,7 +659,7 @@ def _record_dedup_stat(root: Path, platform: str, slug: str, decision: dict | No
             "degraded": bool((decision or {}).get("degraded", False)),
             "degraded_reason": (decision or {}).get("degraded_reason", ""),
         }
-        with p.open("a", encoding="utf-8") as f:
+        with p.open("a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
     except OSError:
         pass  # 台账失败不阻断同步主流程

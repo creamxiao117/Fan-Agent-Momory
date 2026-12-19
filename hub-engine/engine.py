@@ -589,7 +589,7 @@ def _cmd_sample_review(args) -> int:
             "verdict": verdict,
             "note": args.note or "",
         }
-        with open(ledger, "a", encoding="utf-8") as fh:
+        with open(ledger, "a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
         print(f"已记录：{args.record_slug} = {verdict}")
         return 0

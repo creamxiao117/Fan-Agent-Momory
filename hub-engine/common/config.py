@@ -7,12 +7,20 @@ from pathlib import Path
 import yaml
 
 
-def load_yaml(path: Path) -> dict:
-    """读取 YAML，失败返回空 dict"""
+def load_yaml(path: Path, *, strict: bool = False) -> dict:
+    """读取 YAML，失败返回空 dict。
+
+    P2-2（2026-12-19 审查）：strict=True 时坏 YAML 抛 YAMLError 不再静默降级；
+    文件缺失仍属合法空 dict（strict 不改变该语义），由调用方决定是否容忍坏配置。
+    """
     try:
         with open(path, encoding="utf-8") as f:
             return yaml.safe_load(f) or {}
-    except (OSError, yaml.YAMLError):
+    except OSError:
+        return {}
+    except yaml.YAMLError:
+        if strict:
+            raise
         return {}
 
 
@@ -93,25 +101,37 @@ def _normalize_gateway(cfg: dict) -> dict:
     return cfg
 
 
-def load_engine_config(config_path: str | Path | None = None) -> dict:
+def load_engine_config(
+    config_path: str | Path | None = None,
+    hub_root: str | Path | None = None,
+) -> dict:
     """读取运行配置（对外入口；结果经「嵌套 → 扁平」补齐）"""
-    return _normalize_gateway(_load_engine_config_raw(config_path))
+    return _normalize_gateway(_load_engine_config_raw(config_path, hub_root=hub_root))
 
 
-def _load_engine_config_raw(config_path: str | Path | None = None) -> dict:
+def _load_engine_config_raw(
+    config_path: str | Path | None = None,
+    hub_root: str | Path | None = None,
+) -> dict:
     """读取运行配置（V1.1 兼容 system/）。
 
     优先级：
     1. 显式传参 config_path
     2. 环境变量 HUB_CONFIG_PATH
-    3. 中枢根 system/config.yaml（推荐）
-    4. 仓库内 config/engine.config.yaml（向后兼容）
+    3. 显式 hub_root（调用方 --root）→ system/config.yaml
+    4. 中枢根 system/config.yaml（推荐；按文件位置硬推）
+    5. 仓库内 config/engine.config.yaml（向后兼容）
     """
     if config_path is not None:
         return load_yaml(Path(config_path))
     env_path = os.environ.get("HUB_CONFIG_PATH")
     if env_path and Path(env_path).exists():
         return load_yaml(Path(env_path))
+    # P2-5（2026-12-19 审查）：显式 hub_root 优先于硬推路径——调用方 --root 为准
+    if hub_root is not None:
+        explicit_cfg = Path(hub_root) / "system" / "config.yaml"
+        if explicit_cfg.exists():
+            return load_yaml(explicit_cfg)
     # 尝试中枢 system/config.yaml（统一配置入口）
     try:
         hub_root_candidate = Path(__file__).resolve().parent.parent.parent / "AgentMemoryHub"

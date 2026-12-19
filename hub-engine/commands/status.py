@@ -198,8 +198,13 @@ def collect_today_metrics(root: Path) -> dict:
                 continue
             action = r.get("action")
             if action == "search":
+                # P2-1（2026-12-19 审查）：畸形 hit_count 整条跳过——先解析后计数，不崩系统计
+                try:
+                    hit_count = int(r.get("hit_count") or 0)
+                except (TypeError, ValueError):
+                    continue
                 search_count += 1
-                if int(r.get("hit_count") or 0) > 0:
+                if hit_count > 0:
                     hit += 1
                 else:
                     miss += 1

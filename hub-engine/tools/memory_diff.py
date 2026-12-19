@@ -37,7 +37,7 @@ def record(root: Path, operation: dict) -> Path | None:
     try:
         path = _log_path(root)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as f:
+        with open(path, "a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(record_, ensure_ascii=False) + os.linesep)
             f.flush()  # 幂等追加后立即落盘，保证 write 侧可核
         return path

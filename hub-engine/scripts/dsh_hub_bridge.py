@@ -94,7 +94,7 @@ def cmd_sign(hub_root: Path, intent: str, sha: str) -> int:
         "sha": sha,
         "platform_signature": signature,
     }
-    with open(ledger, "a", encoding="utf-8") as fh:
+    with open(ledger, "a", encoding="utf-8", newline="\n") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + chr(10))
     print(f"已登记带签名的 ledger: intent={intent}, sha={sha[:8]}")
     return 0

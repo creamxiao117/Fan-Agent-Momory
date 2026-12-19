@@ -98,7 +98,7 @@ def patch_json_args(config_path: Path, old_args: list, new_args: list) -> bool:
 
 def append_ledger(ledger_path: Path, entry: dict) -> None:
     ledger_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(ledger_path, "a", encoding="utf-8") as fh:
+    with open(ledger_path, "a", encoding="utf-8", newline="\n") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 

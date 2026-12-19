@@ -77,7 +77,7 @@ def append_query_log(root: Path, record: dict) -> None:
             path.rename(d / f"{LOG_PREFIX}{_today_str()}-{datetime.now(timezone.utc).strftime('%H%M%S')}{LOG_SUFFIX}")
 
         rec = {"ts": _ts(), **record}
-        with open(path, "a", encoding="utf-8") as f:
+        with open(path, "a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except (OSError, ValueError):
         pass

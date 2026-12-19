@@ -160,7 +160,7 @@ def append(root: Path, row: dict) -> None:
     d = Path(root) / LOG_DIR
     d.mkdir(parents=True, exist_ok=True)
     path = d / METRICS.name
-    with open(path, "a", encoding="utf-8") as f:
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 

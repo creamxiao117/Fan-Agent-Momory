@@ -72,7 +72,7 @@ class TestSmartChatEffort:
         monkeypatch.setattr(
             engine,
             "load_engine_config",
-            lambda: {
+            lambda *a, **k: {
                 "local_chat": {"url": "http://127.0.0.1:1/v1/chat/completions", "model": "m"},
                 "llm_routing": {"simple": {"effort": "low"}, "default": {"effort": "low"}},
             },
