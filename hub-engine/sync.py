@@ -581,17 +581,27 @@ class _WriteLock:
 
     def __enter__(self):
         for attempt in range(self.LOCK_MAX_RETRY):
-            if not self.lock.exists():
-                self.lock.parent.mkdir(parents=True, exist_ok=True)
-                self.lock.write_text(self._signature + chr(10), encoding="utf-8")
+            self.lock.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                # P1-8 修复（2026-12-19 审查批2）：os.open(O_CREAT|O_EXCL) 原子创建。
+                # 旧实现 exists()→write_text 非原子：窗口内他人抢先持锁会被静默覆盖
+                # （偷锁），违 L0 单写者铁律。O_EXCL 保证「要么创建成功、要么失败」。
+                fd = os.open(self.lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            except FileExistsError:
+                if self._is_zombie():
+                    # 僵尸锁 unlink 前重读确认（旧实现直接 unlink 也是 TOCTOU：
+                    # 窗口内他人刚抢到的新锁会被误删）。
+                    if self._is_zombie():
+                        self.lock.unlink(missing_ok=True)
+                    continue
+                if attempt < self.LOCK_MAX_RETRY - 1:
+                    _t.sleep(self.LOCK_BACKOFF_BASE * (2**attempt))
+                    continue
+                break
+            else:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(self._signature + chr(10))
                 return self
-            if self._is_zombie():
-                self.lock.unlink(missing_ok=True)
-                continue
-            if attempt < self.LOCK_MAX_RETRY - 1:
-                _t.sleep(self.LOCK_BACKOFF_BASE * (2**attempt))
-                continue
-            break
         raise RuntimeError(
             f"写锁被持续占用（重试 {self.LOCK_MAX_RETRY} 次失败）。"
             "请检查 .sync/locks/writer.lock 持锁进程，或走 schedule.toml 错峰。"
@@ -794,7 +804,8 @@ def _draft_dedupe_selfcheck(p: Path) -> tuple[str | None, str]:
 def _handle_duplicate_draft(root: Path, platform: str, p: Path, card, cands: list, stat: dict, chat_fn) -> None:
     """命中去重候选后的三条出路（小模型初筛 + 强模型自评；`cands` 原样传给 dedup_decide）。
 
-    1. **高置信 skip(≥0.8)** → 判为真重复，丢弃草稿（不入冲突区）
+    1. **高置信 skip(≥0.8)** → 判为真重复，草稿移入 `.sync/drafts_rejected/` 留痕
+       （2026-12-19 P1-9 修复：原直接 unlink，未提交草稿即永久丢卡；不入冲突区）
        ⚠ 2026-12-15 收紧：仅当**单个候选**（`len(cands) < 2`）且草稿未自评 duplicate 时
           才允许走丢弃通道；否则进冲突区交人工（1.5B 小模型一遍否掉好卡的风险）。
     2. **高置信 create(≥0.8) 且非高风险** → 视作无有效候选：权威区无同名则直接入区，
@@ -828,7 +839,17 @@ def _handle_duplicate_draft(root: Path, platform: str, p: Path, card, cands: lis
         and self_verdict != "duplicate"
     ):
         stat["duplicate_confirmed"] += 1
-        _append_log(root, "ingest", f"LLM 判定重复，丢弃草稿：{p.name}")
+        # P1-9 修复（2026-12-19 审查批2）：不再直接 unlink——move 到 .sync/drafts_rejected/ 留痕。
+        # 旧实现：record_diff 只存 reason 文本（不含 body），随后 p.unlink()；
+        # 草稿若未 git 提交即永久丢卡（.sync/drafts/ 未进 .gitignore，历史也找不回）。
+        rej = root / ".sync" / "drafts_rejected"
+        rej.mkdir(parents=True, exist_ok=True)
+        dst = rej / f"{platform}_{p.name}"
+        if dst.exists():
+            dst = rej / f"{platform}_{p.stem}-{today_iso()}{p.suffix}"
+        rel_after = str(dst.relative_to(root)).replace(os.sep, "/")
+        shutil.move(str(p), str(dst))
+        _append_log(root, "ingest", f"LLM 判定重复，草稿移入 rejected 区保留：{p.name} → {rel_after}")
         record_diff(
             root,
             {
@@ -836,11 +857,11 @@ def _handle_duplicate_draft(root: Path, platform: str, p: Path, card, cands: lis
                 "name": p.name,
                 "type": card.type,
                 "deleted_content": (
-                    f"LLM 判定重复(skip conf={decision['confidence']:.2f})，丢弃：{decision['reason']}"
+                    f"LLM 判定重复(skip conf={decision['confidence']:.2f})，移入 rejected 区：{decision['reason']}"
                 ),
+                "after": rel_after,
             },
         )
-        p.unlink()
         return
     # 反哺经验(2026-08-21)：LLM 高置信判 create（新卡、与候选主题不同无重复，target=null）
     # → 视作无有效候选，低风险卡型直接自动入区；rule 仍须人工；权威区同名冲突仍交冲突区兜底
