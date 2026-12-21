@@ -28,9 +28,11 @@ _tok = None
 embed: Callable[[str], list[float] | None] = None  # 类型标注，实际赋值见 set_embed_backend
 
 
-# ---- HTTP embed 后端（OpenAI 兼容 /v1/embeddings，本机为 LM Studio + bge-m3）----
-# 为什么需要：本机无任何解释器装齐 transformers+torch，本地模型后端实际跑不起来；
-# 且库内现存 188 条向量为 bge-m3 的 1024 维，HTTP 端必须产出同维度模型，否则检索失效。
+# ---- HTTP embed 后端（OpenAI 兼容 /v1/embeddings；本机原为 LM Studio + bge-m3）----
+# 2026-12-21 更新：LM Studio 已卸载 ⇒ HTTP 端默认不可用，主力改为**本地 transformers 后端**。
+#   - 仓库 .venv 已装齐 transformers 5.15.1 + torch 2.13.0+cpu；系统 Python 3.12 亦已补装
+#   - 库内向量为 bge-small-zh 的 512 维（hub.config embed dim=512）⇒ 用 bge-small-zh 增量补即可，不必全量重建
+#   - 模型权重在 HF 缓存（%USERPROFILE%\.cache\huggingface\hub\models--BAAI--bge-small-zh-v1.5），离线可加载（HF_HUB_OFFLINE=1）
 _HTTP_CFG: tuple[str, str, str, int] | None = None
 _HTTP_PROBED = False
 
@@ -110,7 +112,7 @@ def _load_backend():
 def _embed_text(text: str) -> list[float] | None:
     """文本 → L2 归一化向量；HTTP 后端优先，本地 transformers 兜底，均不可用返回 None。
 
-    维度取决于后端：HTTP bge-m3=1024（与库内现存向量一致）/ 本地 bge-small-zh=512。
+    维度取决于后端：HTTP bge-m3=1024 / 本地 bge-small-zh=512；库内现存向量为 512 维（bge-small-zh），改用 bge-m3 需全量重建。
     """
     vec = _embed_via_http(text)
     if vec is not None:
