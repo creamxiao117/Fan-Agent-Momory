@@ -172,3 +172,176 @@ def compress_card_text(text: str, level: int = 0, max_level: int = _MAX_LEVEL) -
         return _restore("\n".join(lines), tokens)
     except Exception:
         return text
+
+
+def current_usage():
+    """仅在进程绑定了唯一 Codex 线程时读取末尾用量事件，不使用会话累计值。"""
+    import json
+    import os
+    from datetime import datetime, timezone
+    from pathlib import Path
+    from uuid import UUID
+
+    thread = os.getenv("CODEX_THREAD_ID", "")
+    if not thread:
+        return None
+    try:
+        if str(UUID(thread)) != thread:
+            return None
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        sessions = home / "sessions"
+        paths = list(sessions.glob(f"????/??/??/rollout-*-{thread}.jsonl"))
+        if len(paths) != 1 or not paths[0].resolve().is_relative_to(sessions.resolve()):
+            return None
+        with paths[0].open("rb") as f:
+            size = f.seek(0, 2)
+            f.seek(max(0, size - 2 * 1024 * 1024))
+            if f.tell():
+                f.readline(2 * 1024 * 1024)
+            lines = f.read(2 * 1024 * 1024).splitlines()
+        for line in reversed(lines):
+            prefix = line[:240]
+            if b'"compacted"' in prefix or b'"context_compacted"' in prefix:
+                return None
+            if b'"token_count"' not in prefix:
+                continue
+            event = json.loads(line)
+            payload = event["payload"]
+            if event["type"] != "event_msg" or payload["type"] != "token_count":
+                continue
+            ts = event["timestamp"]
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(ts.replace("Z", "+00:00"))).total_seconds()
+            if not 0 <= age <= 600:
+                return None
+            info = payload["info"]
+            used = info["last_token_usage"]["total_tokens"]
+            window = info["model_context_window"]
+            if type(used) is not int or type(window) is not int or used <= 0 or window <= 0:
+                return None
+            return {"source": "codex_last_turn", "used_tokens": used, "window_tokens": window, "sampled_at": ts}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return None
+    return None
+
+
+def context_plan(
+    percent=None, used_tokens=None, window_tokens=None, planned_tokens=0, auto_context=True, planned_bytes=0
+):
+    """调用方显式输入优先。预测占用只用于收紧预算，不冒充实测占用。"""
+    if type(planned_tokens) is not int or planned_tokens < 0:
+        raise ValueError("planned_tokens 必须为非负整数")
+    if type(planned_bytes) is not int or planned_bytes < 0:
+        raise ValueError("planned_bytes 必须为非负整数")
+    # 对尚未读取的 UTF-8 文本保守预留每字节一个 token。
+    reserve = planned_tokens + planned_bytes
+    if window_tokens is not None and (type(window_tokens) is not int or window_tokens <= 0):
+        raise ValueError("window_tokens 必须为正整数")
+    if percent is not None:
+        if type(percent) not in (float, int) or not 0 <= percent <= 100 or used_tokens is not None:
+            raise ValueError("请提供 0–100 的百分比或实际用量，两者不能同时指定")
+        data = {"source": "provided_percent", "window_tokens": window_tokens}
+    elif used_tokens is not None or window_tokens is not None:
+        if type(used_tokens) is not int or used_tokens < 0 or window_tokens is None:
+            raise ValueError("used_tokens 和 window_tokens 必须成对提供")
+        data = {"source": "provided_tokens", "used_tokens": used_tokens, "window_tokens": window_tokens}
+    else:
+        data = (current_usage() if auto_context else None) or {"source": "unknown"}
+    window = data.get("window_tokens")
+    if percent is None and window:
+        percent = min(100, data["used_tokens"] * 100 / window)
+    if reserve and not window:
+        raise ValueError("预测消耗需要已知的上下文窗口大小")
+    projected = percent
+    if reserve:
+        if "used_tokens" in data:
+            projected = min(100, (data["used_tokens"] + reserve) * 100 / window)
+        else:
+            from decimal import Decimal
+
+            projected = min(100, float(Decimal(str(percent)) + Decimal(reserve * 100) / window))
+    return {
+        **data,
+        "current_percent": percent,
+        "projected_percent": projected,
+        "planned_tokens": planned_tokens,
+        "planned_bytes": planned_bytes,
+        "reserved_tokens": reserve,
+    }
+
+
+_LEVELS = {"unknown": 0, "normal": 0, "light": 1, "deep": 2, "pause": 3}
+
+
+def _digest(state, stage):
+    import hashlib
+    import json
+
+    raw = json.dumps([1, stage, state], ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def resume_state(checkpoint: dict, stage: str) -> dict:
+    """校验完整性，未升档时复用原快照。校验和不代表授权。"""
+    if not isinstance(checkpoint, dict):
+        raise ValueError("快照必须是对象")
+    state = checkpoint.get("state")
+    previous = checkpoint.get("stage")
+    if (
+        checkpoint.get("version") != 1
+        or not isinstance(state, dict)
+        or not isinstance(previous, str)
+        or previous not in _LEVELS
+        or checkpoint.get("digest") != _digest(state, previous)
+    ):
+        raise ValueError("快照版本或内容校验失败，请从可信原件恢复")
+    if _LEVELS[stage] > _LEVELS[previous]:
+        return compact_state(state, stage)
+    return {**compact_state(state, "normal"), "stage": previous, "digest": checkpoint["digest"], "reused": True}
+
+
+def compact_state(state: dict, stage: str) -> dict:
+    """只压缩明确标为可丢弃的过程信息，所有其他字段原样保留。"""
+    import json
+
+    if not isinstance(state, dict):
+        raise ValueError("task_state 必须是对象")
+    items = state.get("transient", [])
+    if not isinstance(items, list) or not all(isinstance(x, str) for x in items):
+        raise ValueError("transient 必须是字符串数组")
+    protected = {k: v for k, v in state.items() if k != "transient"}
+    if stage in {"normal", "unknown"}:
+        retained = items
+    else:
+        # 只对可丢弃项去重。带有否定、授权、失败或待办语义的行保守保留。
+        unique = list(dict.fromkeys(reversed(items)))
+        guard = re.compile(
+            r"不|未|否|禁|勿|严|授权|失败|风险|纠正|取消|必须|仅|待办|证据|错误|待确认|\b(?:no|not|never|deny|fail\w*|error|pending|todo|must|permission|forbid\w*)\b",
+            re.I,
+        )
+        allowance = {"light": 1800, "deep": 480, "pause": 0}[stage]
+        retained = []
+        for item in unique:
+            if guard.search(item):
+                retained.append(item)
+            elif allowance and len(item) + 1 <= allowance:
+                retained.append(item)
+                allowance -= len(item) + 1
+        retained.reverse()
+    snapshot = dict(protected)
+    if "transient" in state:
+        snapshot["transient"] = retained
+
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+
+    return {
+        "version": 1,
+        "stage": stage,
+        "digest": _digest(snapshot, stage),
+        "reused": False,
+        "state": snapshot,
+        "before_chars": size(state),
+        "after_chars": size(snapshot),
+        "removed_items": len(items) - len(retained),
+        "protected_fields": list(protected),
+    }

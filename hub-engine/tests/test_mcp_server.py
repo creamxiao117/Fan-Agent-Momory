@@ -129,3 +129,24 @@ def test_call_tool_search(tmp_path):
     payload = json.loads(res.content[0].text)
     assert payload["ok"] is True
     assert payload["hits"][0]["slug"] == "dll-lock"
+
+
+def test_context_is_bound_to_codex_client(tmp_path, monkeypatch):
+    from mcp_server import build_server
+    from tools import compress
+
+    monkeypatch.setattr(
+        compress, "current_usage", lambda: {"source": "codex_last_turn", "used_tokens": 710, "window_tokens": 1000}
+    )
+    server = build_server(tmp_path)
+
+    async def run():
+        async with memory_session(server) as session:
+            for platform, stage in [("code", "pause"), ("pi", "unknown"), ("trae", "unknown")]:
+                res = await session.call_tool("hub_search", {"query": "", "platform": platform})
+                payload = json.loads(res.content[0].text)
+                assert payload["budget"] == stage
+                if stage == "unknown":
+                    assert "used_tokens" not in payload["usage"]
+
+    asyncio.run(run())

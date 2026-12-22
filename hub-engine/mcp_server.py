@@ -47,6 +47,17 @@ HANDLERS = {
     "hub_safe_patch": H.hub_safe_patch,
 }
 
+_USAGE_FIELDS = {
+    "auto_context": {"type": "boolean", "description": "自动读取当前线程最近一次用量，默认开启"},
+    "used_tokens": {"type": "integer", "minimum": 0},
+    "window_tokens": {"type": "integer", "minimum": 1},
+    "planned_bytes": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "即将读取的 UTF-8 字节数，按每字节一个 token 额外预留",
+    },
+    "planned_tokens": {"type": "integer", "minimum": 0, "description": "下一步预计输入输出及预留量"},
+}
 SEARCH_SCHEMA = {
     "type": "object",
     "properties": {
@@ -58,6 +69,7 @@ SEARCH_SCHEMA = {
         "include_body": {"type": "boolean"},
         "compress_level": {"type": "integer"},
         "project": {"type": "string"},
+        **_USAGE_FIELDS,
         "context_percent": {"type": "number", "minimum": 0, "maximum": 100},
         "platform": {"type": "string"},
     },
@@ -84,6 +96,14 @@ BOOTSTRAP_SCHEMA = {
     "properties": {
         # 规范参数（2026-10-02 口径统一）：light|code|hub|sync|project
         "task_tier": {"type": "string"},
+        "resume_checkpoint": {
+            "type": "object",
+            "description": "上次完整 checkpoint，校验后续接，仅升档时再压缩。与 task_state 互斥",
+        },
+        "task_state": {
+            "type": "object",
+            "description": "任务快照，只有 transient 字符串数组允许压缩，其余字段完整保留",
+        },
         # deprecated 别名（dll|code|project|debug|ideation|generic），取值逐值锁定，
         # 解析入口唯一 = tools/task_tier.resolve_kind / scope_for
         "task_kind": {"type": "string"},
@@ -93,6 +113,7 @@ BOOTSTRAP_SCHEMA = {
         "include_body": {"type": "boolean"},
         "compress_level": {"type": "integer"},
         "project": {"type": "string"},
+        **_USAGE_FIELDS,
         "context_percent": {"type": "number", "minimum": 0, "maximum": 100},
     },
 }
@@ -306,6 +327,12 @@ def build_server(root: Path, client: str | None = None) -> Server:
         handler = HANDLERS.get(name)
         if handler is None:
             raise ValueError(f"未知工具: {name}")
+        if name in {"hub_search", "hub_bootstrap"}:
+            # 共享进程内其他平台不能继承启动方的 Codex 用量。
+            if arguments.get("platform", "unknown").casefold() not in {"unknown", "codex", "code", ""}:
+                arguments["auto_context"] = False
+            else:
+                arguments.setdefault("auto_context", True)
         res = handler(root, **_normalize(name, arguments))
         return CallToolResult(content=[TextContent(type="text", text=json.dumps(res, ensure_ascii=False))])
 

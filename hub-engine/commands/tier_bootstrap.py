@@ -62,18 +62,51 @@ def cmd_tier_bootstrap(args) -> int:
     t0 = time.perf_counter()
     # --tier 可强制指定（供 /hub 手动命令与调试）；否则按 context 关键词判定
     tier = args.tier or str(classify(args.context or ""))
-    res = hub_bootstrap(
-        root,
-        task_tier=tier,
-        context=args.context or "",
-        platform=getattr(args, "platform", "pi") or "pi",
-        top_k=getattr(args, "top_k", 3) or 3,
-        context_percent=getattr(args, "context_percent", None),
-        compress_level=getattr(args, "compress_level", 1) or 0,
-    )
+    platform = getattr(args, "platform", "pi") or "pi"
+    try:
+        output = getattr(args, "checkpoint_out", None)
+        resume = getattr(args, "resume_file", None)
+        source = getattr(args, "state_file", None)
+        if output and (not (resume or source) or (source and Path(source).resolve() == Path(output).resolve())):
+            raise ValueError("快照输出需要输入状态或恢复快照，不能覆盖原始状态")
+        res = hub_bootstrap(
+            root,
+            task_tier=tier,
+            context=args.context or "",
+            platform=platform,
+            planned_bytes=sum(Path(path).stat().st_size for path in getattr(args, "planned_file", [])),
+            top_k=getattr(args, "top_k", 3) or 3,
+            auto_context=platform.casefold() in {"code", "codex"} and not getattr(args, "no_auto_context", False),
+            resume_checkpoint=json.loads(Path(resume).read_text(encoding="utf-8")) if resume else None,
+            used_tokens=getattr(args, "used_tokens", None),
+            window_tokens=getattr(args, "window_tokens", None),
+            planned_tokens=getattr(args, "planned_tokens", 0),
+            task_state=json.loads(Path(args.state_file).read_text(encoding="utf-8"))
+            if getattr(args, "state_file", None)
+            else None,
+            context_percent=getattr(args, "context_percent", None),
+            compress_level=getattr(args, "compress_level", 1) or 0,
+        )
+        if output:
+            from tempfile import NamedTemporaryFile
+
+            target = Path(output)
+            if target.exists() and (not resume or target.resolve() != Path(resume).resolve()):
+                raise ValueError("只允许更新本次恢复的快照文件")
+            tmp = None
+            try:
+                with NamedTemporaryFile(dir=target.parent, delete=False, mode="w", encoding="utf-8") as f:
+                    tmp = Path(f.name)
+                    json.dump(res["checkpoint"], f, ensure_ascii=False)
+                tmp.replace(target)
+            finally:
+                if tmp is not None:
+                    tmp.unlink(missing_ok=True)
+    except (ValueError, OSError) as exc:
+        print(f"上下文参数无效：{exc}", file=sys.stderr)
+        return 2
     # 能力建议（M3/Task 20）：把"本任务该用什么能力"接到任务开头，而不是靠模型临场想。
     # **只建议不安装**（改客户端配置前需用户批准）。
-    platform = getattr(args, "platform", "pi") or "pi"
     try:
         caps = {} if res.get("budget") == "pause" else capability_suggest(root, args.context or "", platform=platform)
     except Exception as exc:  # noqa: BLE001 - 能力建议失败不得拖垮记忆预取
@@ -123,8 +156,17 @@ def cmd_tier_bootstrap(args) -> int:
         print(
             f"[tier] {payload['tier']}  scope={payload['scope']}  "
             f"hits={payload['hit_count']}  {payload['elapsed_ms']}ms"
-            + ("  (skipped: light 不检索)" if payload.get("skipped") else "")
+            + (
+                "  (暂停扩展检索)"
+                if payload.get("budget") == "pause"
+                else "  (skipped: light 不检索)"
+                if payload.get("skipped")
+                else ""
+            )
         )
+        print("上下文预算", payload.get("budget"), payload.get("usage"))
+        if payload.get("checkpoint"):
+            print(json.dumps(payload["checkpoint"], ensure_ascii=False))
         if payload.get("markdown"):
             print(payload["markdown"])
         caps = payload.get("capabilities") or {}

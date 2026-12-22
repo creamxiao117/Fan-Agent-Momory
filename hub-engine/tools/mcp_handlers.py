@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from common.frontmatter import Card, today_iso, try_read_card, write_card_atomic
-from tools.compress import compress_card_text
+from tools.compress import compact_state, compress_card_text, context_plan, resume_state
 from tools.mcp_audit import append_query_log, audit_id
 from tools.mcp_policy import (
     AUTHORITY_DIRS,
@@ -109,11 +109,25 @@ def hub_search(
     platform: str = "unknown",
     context_percent: float | None = None,
     project: str = "",
+    planned_bytes: int = 0,
+    used_tokens: int | None = None,
+    window_tokens: int | None = None,
+    planned_tokens: int = 0,
+    auto_context: bool = False,
 ) -> dict:
     top_k = max(1, min(20, int(top_k)))
-    top_k, stage = budget(top_k, context_percent)
+    usage = context_plan(context_percent, used_tokens, window_tokens, planned_tokens, auto_context, planned_bytes)
+    top_k, stage = budget(top_k, usage["projected_percent"])
     if not top_k:
-        return {"ok": True, "hits": [], "hit_count": 0, "skipped": True, "budget": stage, "channel": "empty"}
+        return {
+            "ok": True,
+            "hits": [],
+            "hit_count": 0,
+            "skipped": True,
+            "budget": stage,
+            "usage": usage,
+            "channel": "empty",
+        }
     allow = set(types) if types else None
     channel, scored = retrieve_with_meta(
         root,
@@ -152,6 +166,7 @@ def hub_search(
     return {
         "ok": True,
         "budget": stage,
+        "usage": usage,
         "query": query,
         "channel": channel,
         "hits": hits,
@@ -531,6 +546,13 @@ def hub_bootstrap(
     compress_level: int = 0,
     context_percent: float | None = None,
     project: str = "",
+    planned_bytes: int = 0,
+    used_tokens: int | None = None,
+    window_tokens: int | None = None,
+    planned_tokens: int = 0,
+    auto_context: bool = False,
+    task_state: dict | None = None,
+    resume_checkpoint: dict | None = None,
 ) -> dict:
     # 口径唯一来源 = tools/task_tier：task_tier（规范）> task_kind（deprecated 别名）
     # 两者都空 → 等价旧 generic 宽范围（保持迁移前行为）
@@ -542,10 +564,20 @@ def hub_bootstrap(
     tier = resolve_kind(requested)
     kinds = scope_for(requested)
     top_k = max(1, min(10, int(top_k)))
+    usage = context_plan(context_percent, used_tokens, window_tokens, planned_tokens, auto_context, planned_bytes)
+    top_k, stage = budget(top_k, usage["projected_percent"])
+    details = {"budget": stage, "usage": usage}
+    if resume_checkpoint is not None:
+        if task_state is not None:
+            raise ValueError("不能同时指定任务状态和恢复快照")
+        details["checkpoint"] = resume_state(resume_checkpoint, stage)
+    elif task_state is not None:
+        details["checkpoint"] = compact_state(task_state, stage)
     if tier == "light" or not kinds:
         # light 型 = 不检索：明确返回 skipped，且**不写审计**（避免污染检索统计）
         return {
             "ok": True,
+            **details,
             "task_tier": "light",
             "task_kind": resolved_kind,
             "skipped": True,
@@ -556,12 +588,11 @@ def hub_bootstrap(
         }
 
     kinds = route_scope(requested, context)
-    top_k, stage = budget(top_k, context_percent)
     if not top_k:
         return {
             "ok": True,
             "skipped": True,
-            "budget": stage,
+            **details,
             "blocks": [],
             "markdown": "",
             "hit_count": 0,
@@ -638,7 +669,7 @@ def hub_bootstrap(
     )
     return {
         "ok": True,
-        "budget": stage,
+        **details,
         "scope": list(kinds),
         "verification": "autodebug"
         if (

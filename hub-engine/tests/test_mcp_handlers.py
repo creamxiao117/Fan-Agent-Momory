@@ -411,3 +411,164 @@ def test_mixed_history_sections():
     assert "保留独立卡" in view and "禁止覆盖" in view and "危险操作" not in view
     assert not visible("# 失败方案\n## 子步骤\n危险操作").strip()
     assert visible("~~禁止~~写入原仓库\n下一行").strip() == "下一行"
+
+
+def test_codex_context_sample_bound_to_thread(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    from tools.compress import context_plan
+    from tools.task_tier import budget
+
+    thread = "01a29bc6-1705-7511-84e1-921a25ee9b66"
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setenv("CODEX_THREAD_ID", thread)
+    parent = tmp_path / "sessions/2026/12/22"
+    parent.mkdir(parents=True)
+    p = parent / f"rollout-test-{thread}.jsonl"
+    now = datetime.now(timezone.utc)
+
+    def event(stamp):
+        return (
+            json.dumps(
+                {
+                    "timestamp": stamp.isoformat(),
+                    "type": "event_msg",
+                    "payload": {
+                        "type": "token_count",
+                        "info": {
+                            "last_token_usage": {"total_tokens": 550},
+                            "total_token_usage": {"total_tokens": 21000},
+                            "model_context_window": 1000,
+                        },
+                    },
+                }
+            )
+            + "\n"
+        )
+
+    assert context_plan()["source"] == "unknown"
+    p.write_text(event(now), encoding="utf-8")
+    assert context_plan()["current_percent"] == 55
+    assert context_plan(auto_context=False)["source"] == "unknown"
+    assert context_plan(percent=40)["current_percent"] == 40
+    assert budget(5, context_plan(planned_tokens=101)["projected_percent"]) == (0, "pause")
+    for bad in (
+        event(now - timedelta(minutes=12)),
+        event(now) + '{"type":"compacted"}\n',
+        event(now) + '{"type":"event_msg","payload":{"type":"token_count","info":null}}',
+    ):
+        p.write_text(bad, encoding="utf-8")
+        assert context_plan()["source"] == "unknown"
+    p.write_text(event(now), encoding="utf-8")
+    monkeypatch.setenv("CODEX_THREAD_ID", "*")
+    assert context_plan()["source"] == "unknown"
+
+
+def test_forecast_stops_reads_and_preserves_state(tmp_path, monkeypatch):
+    import pytest
+
+    from tools import mcp_handlers
+    from tools.compress import context_plan
+
+    root = bootstrap(tmp_path)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("红区不应检索")
+
+    monkeypatch.setattr(mcp_handlers, "retrieve_with_meta", forbidden)
+    state = {
+        "goal": "检查提交",
+        "constraints": ["未授权写入"],
+        "pending": ["复核"],
+        "evidence": ["日志"],
+        "transient": ["重复"] * 10 + ["禁止发布", "FAILED"],
+    }
+    args = dict(used_tokens=520, window_tokens=1000, planned_tokens=210)
+    d = hub_bootstrap(root, task_tier="code", task_state=state, **args)
+    assert d["usage"]["projected_percent"] == 73 and d["budget"] == "pause"
+    assert d["checkpoint"]["state"] == {**state, "transient": ["禁止发布", "FAILED"]}
+    assert len(state["transient"]) == 12 and d["hit_count"] == 0
+    assert hub_search(root, "编码", **args)["hits"] == []
+    for invalid in (
+        dict(used_tokens=5),
+        dict(window_tokens=0),
+        dict(percent=101),
+        dict(planned_tokens=-1),
+        dict(percent=45, planned_tokens=1),
+    ):
+        with pytest.raises(ValueError):
+            context_plan(**invalid)
+
+
+def test_checkpoint_recovery_and_pressure(tmp_path):
+    import json
+
+    import pytest
+
+    root = bootstrap(tmp_path)
+
+    def run(**kwargs):
+        return hub_bootstrap(root, task_tier="light", **kwargs)["checkpoint"]
+
+    state = {
+        "goal": "检查",
+        "constraints": ["禁止推送"],
+        "pending": ["复测"],
+        "transient": ["A" * 300, "B" * 300, "A" * 300, "失败"],
+    }
+    cp = run(task_state=state, used_tokens=400, window_tokens=1000, planned_bytes=150, planned_tokens=1)
+    assert cp["stage"] == "deep" and cp["state"]["transient"] == ["A" * 300, "失败"]
+    for p in [55, 56, 40, 65] * 25:
+        cp = run(resume_checkpoint=json.loads(json.dumps(cp)), context_percent=p)
+        assert cp["reused"] and cp["state"]["constraints"] == state["constraints"]
+    cp = run(resume_checkpoint=cp, context_percent=66)
+    assert not cp["reused"] and cp["state"]["transient"] == ["失败"]
+    with pytest.raises(ValueError):
+        run(resume_checkpoint=cp, task_state=state)
+    cp["state"]["constraints"].clear()
+    with pytest.raises(ValueError, match="校验失败"):
+        run(resume_checkpoint=cp)
+    with pytest.raises(ValueError):
+        run(planned_bytes=-1)
+
+
+def test_cli_checkpoint_interruption(tmp_path, monkeypatch, capsys):
+    import json
+    from argparse import Namespace
+
+    from commands.tier_bootstrap import cmd_tier_bootstrap
+    from tools import compress
+
+    root = bootstrap(tmp_path)
+    state = tmp_path / "state.json"
+    out = tmp_path / "point.json"
+    state.write_text(json.dumps({"goal": "检查", "transient": ["log"]}), encoding="utf-8")
+    args = Namespace(
+        root=root, context="", tier="light", platform="pi", json=True, state_file=state, checkpoint_out=out
+    )
+    monkeypatch.setattr(
+        compress, "current_usage", lambda: {"source": "codex_last_turn", "used_tokens": 700, "window_tokens": 1000}
+    )
+    assert cmd_tier_bootstrap(args) == 0
+    assert json.loads(capsys.readouterr().out)["budget"] == "unknown"
+    original = out.read_bytes()
+    args.state_file = None
+    args.resume_file = out
+    args.platform = "code"
+
+    def interrupt(path, target):
+        raise OSError("模拟写入中断")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", interrupt)
+        assert cmd_tier_bootstrap(args) == 2
+        assert "模拟写入中断" in capsys.readouterr().err
+        assert out.read_bytes() == original
+    assert cmd_tier_bootstrap(args) == 0
+    assert json.loads(out.read_bytes())["stage"] == "pause"
+    args.used_tokens = 400
+    args.window_tokens = 1000
+    args.planned_file = [state]
+    assert cmd_tier_bootstrap(args) == 0
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["usage"]["reserved_tokens"] == state.stat().st_size
