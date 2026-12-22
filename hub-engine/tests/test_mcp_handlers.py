@@ -285,7 +285,7 @@ def test_bootstrap_light_is_skipped_and_writes_no_audit(tmp_path):
     assert _audit_lines(root) == before, "light 型不得写审计"
 
 
-def test_bootstrap_project_tier_scopes_to_blueprints(tmp_path):
+def test_bootstrap_blueprints_require_research(tmp_path):
     (root := bootstrap(tmp_path))
     (root / "blueprints" / "b.md").write_text(
         "---\ntype: blueprint\ntags: [tech-path]\nupdated: 2026-10-02\nstatus: reference\n"
@@ -294,6 +294,8 @@ def test_bootstrap_project_tier_scopes_to_blueprints(tmp_path):
     )
     res = hub_bootstrap(root, task_tier="project", context="立项技术路径选型", platform="pi")
     assert res["task_tier"] == "project"
+    assert "blueprints" not in {b["kind"] for b in res["blocks"]}
+    res = hub_bootstrap(root, task_kind="ideation", context="立项技术路径选型")
     assert "blueprints" in {b["kind"] for b in res["blocks"]}
 
 
@@ -356,3 +358,56 @@ def test_bootstrap_falls_back_to_flat_when_no_grade(tmp_path):
     res = hub_bootstrap(root, task_tier="code", context="dll 版本号", platform="t")
     assert res["markdown"].count("## ") >= 1
     assert "dll-lock" in res["markdown"], "无 grade 时也必须把命中项列出来"
+
+
+def test_execution_view_and_global_limit(tmp_path):
+    root = bootstrap(tmp_path)
+    _seed(root)
+    for i, state in enumerate(
+        ["candidate", "reference", "deprecated", "archived", "active", "active", "active", "active"]
+    ):
+        (root / "experience" / f"test{i}.md").write_text(
+            f"---\ntype: exp\nstatus: {state}\ntags: [autocad]\n---\n"
+            "CS1525 修复\n~~失效指令~~\n## 失败方案\n危险步骤\n### 子标题\n仍然危险\n## 当前\n禁止写入",
+            encoding="utf-8",
+        )
+    result = hub_search(root, "CS1525", top_k=10, include_body=True, context_percent=40)
+    assert not hub_search(root, "NETSDK1004")["hits"]
+    assert len(result["hits"]) == 4
+    for hit in result["hits"]:
+        assert hit["status"] == "active" and "禁止写入" in hit["body"]
+        assert "危险" not in hit["body"] and "失效指令" not in hit["body"]
+    for percent, count in [(41, 3), (55, 3), (56, 1), (65, 1), (66, 0)]:
+        result = hub_search(root, "CS1525", context_percent=percent, include_body=True)
+        assert len(result["hits"]) == count
+        assert all("body" not in h for h in result["hits"])
+    res = hub_bootstrap(root, task_tier="sync", context="修复 CS1525 并提交", top_k=2)
+    assert res["hit_count"] == 2 and res["blocks"][0]["kind"] == "experience"
+    assert len(hub_search(root, "autocad", top_k=1)["hits"]) == 1
+    assert "危险" in hub_get(root, rel_path="experience/test4.md")["card"]["body"]
+
+
+def test_project_filter_and_failed_card(tmp_path):
+    root = bootstrap(tmp_path)
+    for name, extra in [
+        ("one", "project: demo"),
+        ("two", "project: elsewhere"),
+        ("generic", ""),
+        ("history", "executable: false"),
+    ]:
+        (root / "experience" / f"{name}.md").write_text(
+            f"---\ntype: exp\nstatus: active\n{extra}\n---\nCS1525", encoding="utf-8"
+        )
+    result = hub_search(root, "CS1525", project="Demo")
+    assert [h["slug"] for h in result["hits"]] == ["one", "generic"]
+    assert hub_bootstrap(root, task_tier="code", context="CS1525", project="demo")["hit_count"] == 2
+
+
+def test_mixed_history_sections():
+    from tools.retrieve import visible
+
+    text = "# 合并经验（含附录反例）\n## 结论\n保留独立卡\n## 反例\n危险操作\n## 验证\n禁止覆盖"
+    view = visible(text)
+    assert "保留独立卡" in view and "禁止覆盖" in view and "危险操作" not in view
+    assert not visible("# 失败方案\n## 子步骤\n危险操作").strip()
+    assert visible("~~禁止~~写入原仓库\n下一行").strip() == "下一行"

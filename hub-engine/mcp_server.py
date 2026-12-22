@@ -57,6 +57,8 @@ SEARCH_SCHEMA = {
         "types": {"type": "array", "items": {"type": "string"}},
         "include_body": {"type": "boolean"},
         "compress_level": {"type": "integer"},
+        "project": {"type": "string"},
+        "context_percent": {"type": "number", "minimum": 0, "maximum": 100},
         "platform": {"type": "string"},
     },
     "required": ["query"],
@@ -90,6 +92,8 @@ BOOTSTRAP_SCHEMA = {
         "top_k": {"type": "integer"},
         "include_body": {"type": "boolean"},
         "compress_level": {"type": "integer"},
+        "project": {"type": "string"},
+        "context_percent": {"type": "number", "minimum": 0, "maximum": 100},
     },
 }
 # 注意：**不再** required 任一字段 —— 两者都空等价旧 generic 宽范围（保持迁移前行为），

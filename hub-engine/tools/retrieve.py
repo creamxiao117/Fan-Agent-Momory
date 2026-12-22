@@ -12,6 +12,7 @@
 """
 
 import contextlib
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -600,6 +601,10 @@ def retrieve_with_meta(
     n: int = 2,
     mode: str = "word",
     tags: list[str] | None = None,
+    *,
+    allowed_types: set[str] | None = None,
+    project: str = "",
+    research: bool = False,
 ) -> tuple[str, list[tuple[Card, float | None]]]:
     """混合检索入口，带通道与分数：返回 (channel, [(card, score|None)])
 
@@ -614,12 +619,63 @@ def retrieve_with_meta(
     D2 在 **58 条**上复测（2026-09-25）：word **98% / 78%**、char **100% / 69%**
     —— word 仍赢在 @1（排序质量），char 赢在 @5 但更少把目标放在首位。
     """
-    if not query.strip():
+    from dataclasses import replace
+
+    from tools.task_tier import error_codes
+
+    if not query.strip() or top_k <= 0:
         return "empty", []
+
+    def select(scored):
+        selected = []
+        seen = set()
+
+        def project_name(card):
+            return str(card.extra.get("project") or "").strip().casefold()
+
+        if project:
+            scored = sorted(scored, key=lambda pair: project_name(pair[0]) != project.casefold())
+        for card, score in scored:
+            if project and project_name(card) not in {"", project.casefold()}:
+                continue
+            if allowed_types is not None and card.type not in allowed_types:
+                continue
+            if (
+                not eligible(card.status, card.path.parent.name, card.extra, research, card.path.stem)
+                or card.path in seen
+            ):
+                continue
+            body = visible(card.body)
+            if not body.strip() and card.body.strip():
+                continue
+            seen.add(card.path)
+            selected.append((replace(card, body=body), score))
+            if len(selected) >= top_k:
+                break
+        return selected
+
+    codes = error_codes(query)
+    if codes:
+        exact = select(
+            (c, None)
+            for c in _filter_cards_by_tags(_index(root).cards, tags)
+            if codes <= error_codes(c.path.stem + " " + " ".join(c.tags) + " " + visible(c.body))
+        )
+        return "deterministic", exact
+    preferred = select(
+        (c, None)
+        for c in _filter_cards_by_tags(_index(root).cards, tags)
+        if c.type == "rule"
+        and query.strip().casefold() in {str(t).casefold() for t in c.extra.get("route_terms") or []}
+    )
     hits = deterministic_retrieve(root, query, mode, tags=tags)
-    if hits and _det_is_decisive(query, hits):
-        return "deterministic", [(c, None) for c in hits]
-    return "semantic", _fused_semantic(root, query, top_k, n, mode)
+    chosen = select((c, None) for c in hits)
+    if chosen and _det_is_decisive(query, [c for c, _ in chosen]):
+        return "deterministic", select(preferred + chosen)
+    if preferred:
+        return "deterministic", select(preferred + chosen)
+    scored = _fused_semantic(root, query, max(top_k, 30), n, mode)
+    return "semantic", select(scored) or chosen
 
 
 def retrieve(
@@ -640,3 +696,56 @@ def retrieve(
     """
     _, scored = retrieve_with_meta(root, query, top_k, n, mode, tags=tags)
     return [c for c, _ in scored]
+
+
+_HISTORY = re.compile(
+    r"历史失败|失败历史|失败方案|失败案例|错误示范|错误做法|反例|废弃方案|负面经验|failure_history|已废弃|已退役|历史口径|旧方案|反面示例|失败尝试|修订记录",
+    re.I,
+)
+
+
+def eligible(status, zone, meta, research=False, stem=""):
+    if zone == "methodology" and stem.endswith("-blueprint") and not research:
+        return False
+    if zone == "blueprints":
+        if not research or status not in {"active", "reference"}:
+            return False
+    elif status != "active":
+        return False
+    return (
+        str(meta.get("executable", "")).lower() != "false"
+        and str(meta.get("default_injection", "")).lower() != "false"
+        and str(meta.get("exposure", "")).lower() != "diagnostic_only"
+        and str(meta.get("outcome", "")).lower() not in {"failed", "failure", "negative"}
+        and str(meta.get("polarity", "")).lower() != "negative"
+    )
+
+
+def visible(text: str) -> str:
+    """删除划掉的文本和标明的失败分节，避免仅截掉标题、遗留操作步骤。"""
+    # 整行隔离，避免“~~禁止~~写入”在去掉删除线后变成肯定指令。
+    text = re.sub(r"(?m)^[^\n]*?(?<!~)~~(?!~)[\s\S]*?(?:(?<!~)~~(?!~)|\Z)[^\n]*", "", text)
+    keep = []
+    blocked = 0
+    fence = ""
+    for line in text.splitlines(keepends=True):
+        stripped = line.lstrip()
+        if fence:
+            if stripped.startswith(fence):
+                fence = ""
+        elif stripped.startswith(("\x60\x60\x60", "~~~")):
+            fence = stripped[:3]
+        elif m := re.match(r"^(#{1,6})\s+", stripped):
+            level = len(m[1])
+            if blocked and level > blocked:
+                continue
+            # 标题说明含反例不代表整张卡都是反例，具体失败分节仍独立拦截。
+            heading = re.sub(r"[（(]含[^（）()\n]*反例[）)]", "", line)
+            blocked = level if _HISTORY.search(heading) else 0
+        elif _HISTORY.search(line):
+            if stripped.rstrip().endswith((":", "：")):
+                blocked = blocked or 6
+            continue
+        if not blocked:
+            keep.append(line)
+    return "".join(keep)

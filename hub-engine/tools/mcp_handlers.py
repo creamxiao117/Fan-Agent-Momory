@@ -23,7 +23,7 @@ from tools.safe_patch_handler import (
     hub_safe_patch,  # noqa: F401  转发供 H.hub_safe_patch
 )
 from tools.snippet import extract_snippet
-from tools.task_tier import FALLBACK_KIND, resolve_kind, scope_for
+from tools.task_tier import FALLBACK_KIND, budget, resolve_kind, route_scope, scope_for
 
 DEFAULT_EXCERPT = 200
 
@@ -107,15 +107,28 @@ def hub_search(
     include_body: bool = False,
     compress_level: int = 0,
     platform: str = "unknown",
+    context_percent: float | None = None,
+    project: str = "",
 ) -> dict:
     top_k = max(1, min(20, int(top_k)))
-    channel, scored = retrieve_with_meta(root, query, top_k=top_k, n=n, mode=mode)
+    top_k, stage = budget(top_k, context_percent)
+    if not top_k:
+        return {"ok": True, "hits": [], "hit_count": 0, "skipped": True, "budget": stage, "channel": "empty"}
     allow = set(types) if types else None
-    hits = []
-    for card, score in scored:
-        if allow is not None and card.type not in allow:
-            continue
-        hits.append(_hit(card, channel, score, root, include_body, query, compress_level))
+    channel, scored = retrieve_with_meta(
+        root,
+        query,
+        top_k=top_k,
+        n=n,
+        mode=mode,
+        allowed_types=allow,
+        project=project,
+        research=bool(allow and "blueprint" in allow),
+    )
+    hits = [
+        _hit(card, channel, score, root, include_body and stage not in ("light", "deep"), query, compress_level)
+        for card, score in scored[:top_k]
+    ]
     aid = audit_id()
     append_query_log(
         root,
@@ -138,6 +151,7 @@ def hub_search(
         record_reuse(root, [h["rel_path"] for h in hits], platform=platform)
     return {
         "ok": True,
+        "budget": stage,
         "query": query,
         "channel": channel,
         "hits": hits,
@@ -441,6 +455,7 @@ def hub_get(root: Path, id_: str = "", rel_path: str = "", platform: str = "unkn
     if card is None:
         return {"ok": False, "error": "not_found", "message": f"非卡片文件: {target}"}
     hit = _hit(card, "get", None, root, include_body=True)
+    hit["view"] = "raw_reference"
     aid = audit_id()
     append_query_log(
         root,
@@ -514,6 +529,8 @@ def hub_bootstrap(
     top_k: int = 3,
     include_body: bool = False,
     compress_level: int = 0,
+    context_percent: float | None = None,
+    project: str = "",
 ) -> dict:
     # 口径唯一来源 = tools/task_tier：task_tier（规范）> task_kind（deprecated 别名）
     # 两者都空 → 等价旧 generic 宽范围（保持迁移前行为）
@@ -537,7 +554,31 @@ def hub_bootstrap(
             "markdown": "",
             "hit_count": 0,
         }
-    _, scored = retrieve_with_meta(root, context, top_k=20, mode="word")
+
+    kinds = route_scope(requested, context)
+    top_k, stage = budget(top_k, context_percent)
+    if not top_k:
+        return {
+            "ok": True,
+            "skipped": True,
+            "budget": stage,
+            "blocks": [],
+            "markdown": "",
+            "hit_count": 0,
+            "task_tier": tier,
+            "task_kind": resolved_kind,
+        }
+    include_body = include_body and stage not in ("light", "deep")
+    channel, scored = retrieve_with_meta(
+        root,
+        context,
+        top_k=top_k,
+        mode="word",
+        allowed_types={t for t, z in SUBDIR_BY_TYPE.items() if z in kinds},
+        project=project,
+        research="blueprints" in kinds,
+    )
+    scored = scored[:top_k]
     blocks = []
     for sub in kinds:
         picked = [h for h in scored if SUBDIR_BY_TYPE.get(h[0].type) == sub]
@@ -547,7 +588,7 @@ def hub_bootstrap(
                 "hits": [
                     _hit(
                         card,
-                        "semantic",
+                        channel,
                         score,
                         root,
                         include_body,
@@ -597,6 +638,19 @@ def hub_bootstrap(
     )
     return {
         "ok": True,
+        "budget": stage,
+        "scope": list(kinds),
+        "verification": "autodebug"
+        if (
+            "experience" in kinds
+            and "projects" in kinds
+            and requested != "ideation"
+            and (
+                tier == "code"
+                or any(w in context.lower() for w in ("修复", "代码", "报错", "故障", "提交", "测试", "bug"))
+            )
+        )
+        else None,
         "task_tier": tier,
         "task_kind": resolved_kind,
         "hit_count": sum(len(b["hits"]) for b in blocks),
@@ -870,6 +924,8 @@ PARAM_DOCS: dict[str, str] = {
     "n": "字形 n-gram 长度（char 模式用）",
     "types": "限定卡类型（rule/methodology/exp/…）",
     "include_body": "是否返回正文全文（默认只给摘要）",
+    "project": "限定项目标签，保留通用卡片",
+    "context_percent": "会话占用百分比，超过 40/55/65 时限 3/1/0 条",
     "compress_level": "正文压缩级 0–5（0=原文）",
     "platform": "调用方平台（记入账本，用于回溯）",
     "id": "卡 slug 或相对路径",

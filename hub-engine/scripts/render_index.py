@@ -207,9 +207,9 @@ def write(hub: Path | None = None, *, lock: bool = True) -> list[str]:
         from contextlib import nullcontext as _WriteLock  # type: ignore[assignment]
 
     with _WriteLock(root):
-        (root / FULL_NAME).write_text(render_full(cards), encoding="utf-8")
-        (root / EXPERIENCE_NAME).write_text(render_experience(cards), encoding="utf-8")
-        (root / L0_NAME).write_text(render_l0(cards), encoding="utf-8")
+        (root / FULL_NAME).write_text(render_full(cards), encoding="utf-8", newline="\n")
+        (root / EXPERIENCE_NAME).write_text(render_experience(cards), encoding="utf-8", newline="\n")
+        (root / L0_NAME).write_text(render_l0(cards), encoding="utf-8", newline="\n")
     return []
 
 

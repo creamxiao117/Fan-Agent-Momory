@@ -266,6 +266,9 @@ def classify(prompt: str) -> Tier:
     text = (prompt or "").lower()
     if not text.strip():
         return "light"
+
+    if error_codes(text) or any(word in text for word in ("修复", "排错", "报错", "故障")):
+        return "code"
     for tier in _ORDER:
         for kw in _KEYWORDS[tier]:
             if _hit(kw.lower(), text):
@@ -288,4 +291,48 @@ __all__ = [
     "l1_cards",
     "resolve_kind",
     "scope_for",
+    "route_scope",
 ]
+
+
+def route_scope(kind: str, context: str) -> tuple[str, ...]:
+    """动态叠加任务意图，保留旧 scope_for 接口供兼容调用。"""
+
+    if kind == "light":
+        return ()
+    scopes = list(scope_for(kind))
+    code_task = kind == "code"
+    if kind == "project":
+        scopes.append("projects")
+    text = context.lower()
+    for tier, words in _KEYWORDS.items():
+        if any(_hit(w.lower(), text) for w in words):
+            scopes.extend(scope_for(tier))
+            code_task |= tier == "code"
+    if code_task or error_codes(context) or any(w in text for w in ("修复", "排错", "报错", "bug", "故障")):
+        scopes.extend(("experience", "projects", "rules"))
+    return tuple(dict.fromkeys(z for z in scopes if z != "blueprints" or kind == "ideation"))
+
+
+_CODE = re.compile(
+    r"(?<![a-z0-9])(?:netsdk|nu|cs|msb|lnk|c|rc|ts|py|err|e|f|w|b|ruff|ca|ide|bc|vst|syslib|winerror)\d{3,8}(?![a-z0-9])",
+    re.I,
+)
+
+
+def budget(limit: int, usage: float | None) -> tuple[int, str]:
+    if usage is None:
+        return limit, "unknown"
+    if not 0 <= usage <= 100:
+        raise ValueError("上下文占用必须在 0 到 100 之间")
+    if usage > 65:
+        return 0, "pause"
+    if usage > 55:
+        return min(limit, 1), "deep"
+    if usage > 40:
+        return min(limit, 3), "light"
+    return limit, "normal"
+
+
+def error_codes(query: str) -> set[str]:
+    return {code.lower() for code in _CODE.findall(query)}

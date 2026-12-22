@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tools.capability_router import suggest as capability_suggest  # noqa: E402
 from tools.mcp_handlers import hub_bootstrap  # noqa: E402
-from tools.task_tier import classify, resolve_kind, scope_for  # noqa: E402
+from tools.task_tier import classify, resolve_kind, route_scope  # noqa: E402
 
 
 def _record_injected(root: Path, platform: str) -> int:
@@ -68,25 +68,26 @@ def cmd_tier_bootstrap(args) -> int:
         context=args.context or "",
         platform=getattr(args, "platform", "pi") or "pi",
         top_k=getattr(args, "top_k", 3) or 3,
+        context_percent=getattr(args, "context_percent", None),
         compress_level=getattr(args, "compress_level", 1) or 0,
     )
     # 能力建议（M3/Task 20）：把"本任务该用什么能力"接到任务开头，而不是靠模型临场想。
     # **只建议不安装**（改客户端配置前需用户批准）。
     platform = getattr(args, "platform", "pi") or "pi"
     try:
-        caps = capability_suggest(root, args.context or "", platform=platform)
+        caps = {} if res.get("budget") == "pause" else capability_suggest(root, args.context or "", platform=platform)
     except Exception as exc:  # noqa: BLE001 - 能力建议失败不得拖垮记忆预取
         caps = {"error": str(exc)[:200], "suggested": [], "missing": []}
 
     # (a) 使用登记：**会话引导这一刻**就是"常驻技能已被注入上下文"的事实时刻 ——
     # 平台此刻常驻着哪些技能，就记哪些。累积起来即可回答
     # 「这个技能有没有在某平台的某次会话里被注入过」。旁路，失败绝不影响预取。
-    injected = _record_injected(root, platform)
+    injected = 0 if res.get("budget") == "pause" else _record_injected(root, platform)
     payload = {
         **res,
         "tier": resolve_kind(tier),
         "capability_events_recorded": injected,  # (a) 使用登记：本会话登记了多少条
-        "scope": list(scope_for(tier)),
+        "scope": list(route_scope(tier, args.context or "")),
         "hit_count": res.get("hit_count", 0),
         "capabilities": caps,
         "elapsed_ms": int((time.perf_counter() - t0) * 1000),
