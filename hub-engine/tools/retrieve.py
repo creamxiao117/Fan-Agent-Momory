@@ -635,19 +635,24 @@ def retrieve_with_meta(
 
         if project:
             scored = sorted(scored, key=lambda pair: project_name(pair[0]) != project.casefold())
+        references = 0
         for card, score in scored:
             if project and project_name(card) not in {"", project.casefold()}:
                 continue
-            if allowed_types is not None and card.type not in allowed_types:
-                continue
             if (
-                not eligible(card.status, card.path.parent.name, card.extra, research, card.path.stem)
+                (allowed_types is not None and card.type not in allowed_types)
+                or not eligible(card.status, card.path.parent.name, card.extra, research, card.path.stem, card.type)
                 or card.path in seen
             ):
                 continue
             body = visible(card.body)
             if not body.strip() and card.body.strip():
                 continue
+            if blueprint(card.path.parent.name, card.path.stem, card.type):
+                if references >= 2:
+                    continue
+                references += 1
+                body = "仅供预研，禁止直接执行。" + card.path.stem[:80]
             seen.add(card.path)
             selected.append((replace(card, body=body), score))
             if len(selected) >= top_k:
@@ -699,31 +704,48 @@ def retrieve(
 
 
 _HISTORY = re.compile(
-    r"历史失败|失败历史|失败方案|失败案例|错误示范|错误做法|反例|废弃方案|负面经验|failure_history|已废弃|已退役|历史口径|旧方案|反面示例|失败尝试|修订记录",
+    r"历史失败|失败历史|失败方案|失败案例|错误示范|错误做法|反例|废弃方案|负面经验|"
+    r"failure_history|已废弃|已退役|历史口径|旧方案|反面示例|失败尝试|修订记录|"
+    r"失败路径(?=$|[\s：:])|失败记录|错误示例|无效方案|反模式|禁止照抄|"
+    r"negative experience|failed approach|bad example|anti-pattern",
     re.I,
 )
 
 
-def eligible(status, zone, meta, research=False, stem=""):
-    if zone == "methodology" and stem.endswith("-blueprint") and not research:
-        return False
-    if zone == "blueprints":
-        if not research or status not in {"active", "reference"}:
-            return False
-    elif status != "active":
-        return False
+def blueprint(zone, stem, kind=""):
+    return zone == "blueprints" or kind == "blueprint" or stem.casefold().endswith("-blueprint")
+
+
+def isolated(meta):
+    def value(key):
+        return str(meta.get(key, "")).strip().casefold()
+
     return (
-        str(meta.get("executable", "")).lower() != "false"
-        and str(meta.get("default_injection", "")).lower() != "false"
-        and str(meta.get("exposure", "")).lower() != "diagnostic_only"
-        and str(meta.get("outcome", "")).lower() not in {"failed", "failure", "negative"}
-        and str(meta.get("polarity", "")).lower() != "negative"
+        value("executable") in {"false", "no", "0"}
+        or value("default_injection") in {"false", "no", "0"}
+        or value("exposure") == "diagnostic_only"
+        or any(
+            value(k) in {"negative", "failed", "failure", "rejected", "unsuccessful", "失败", "负面"}
+            for k in ("outcome", "polarity", "result", "verdict")
+        )
     )
+
+
+def eligible(status, zone, meta, research=False, stem="", kind=""):
+    if isolated(meta):
+        return False
+    if blueprint(zone, stem, kind or meta.get("type")):
+        return research and status in {"active", "reference"}
+    return status == "active"
 
 
 def visible(text: str) -> str:
     """删除划掉的文本和标明的失败分节，避免仅截掉标题、遗留操作步骤。"""
     # 整行隔离，避免“~~禁止~~写入”在去掉删除线后变成肯定指令。
+    # 删除线包裹整个失败标题时仍需拦住后续步骤。
+    text = re.sub(
+        r"(?m)^([ #>*-]*)~~([^~\n]+)~~[ \t]*$", lambda m: m[1] + "失败方案" if _HISTORY.search(m[2]) else m[0], text
+    )
     text = re.sub(r"(?m)^[^\n]*?(?<!~)~~(?!~)[\s\S]*?(?:(?<!~)~~(?!~)|\Z)[^\n]*", "", text)
     keep = []
     blocked = 0
@@ -743,7 +765,9 @@ def visible(text: str) -> str:
             heading = re.sub(r"[（(]含[^（）()\n]*反例[）)]", "", line)
             blocked = level if _HISTORY.search(heading) else 0
         elif _HISTORY.search(line):
-            if stripped.rstrip().endswith((":", "：")):
+            if re.match(r"^(?:[-+*>_ \t]|\d+[.)])*" + rf"(?:{_HISTORY.pattern})", stripped, re.I) or stripped.rstrip(
+                "*_ \t\r\n"
+            ).endswith((":", "：")):
                 blocked = blocked or 6
             continue
         if not blocked:

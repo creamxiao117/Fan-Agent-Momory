@@ -384,7 +384,7 @@ def test_execution_view_and_global_limit(tmp_path):
     res = hub_bootstrap(root, task_tier="sync", context="修复 CS1525 并提交", top_k=2)
     assert res["hit_count"] == 2 and res["blocks"][0]["kind"] == "experience"
     assert len(hub_search(root, "autocad", top_k=1)["hits"]) == 1
-    assert "危险" in hub_get(root, rel_path="experience/test4.md")["card"]["body"]
+    assert "危险" not in hub_get(root, rel_path="experience/test4.md")["card"]["body"]
 
 
 def test_project_filter_and_failed_card(tmp_path):
@@ -572,3 +572,51 @@ def test_cli_checkpoint_interruption(tmp_path, monkeypatch, capsys):
     args.planned_file = [state]
     assert cmd_tier_bootstrap(args) == 0
     assert json.loads(capsys.readouterr().out.splitlines()[-1])["usage"]["reserved_tokens"] == state.stat().st_size
+
+
+def test_failure_labels():
+    from tools.retrieve import isolated, visible
+
+    assert isolated({"result": " FAILED "})
+    assert "清框" in visible("# 失败路径清框")
+    assert "危险" not in visible("## ~~失败方案~~\n危险")
+    for marker in ["**失败方案**", "- 负面经验：", "1. Bad example", "反模式"]:
+        assert visible(f"保留\n{marker}\n危险\n## 已验证\n正确").split() == ["保留", "##", "已验证", "正确"]
+
+
+def test_quality_and_isolated_views(tmp_path):
+    root = bootstrap(tmp_path)
+    for i in range(3):
+        (root / "blueprints" / f"b{i}.md").write_text(
+            "---\ntype: blueprint\nstatus: reference\n---\nCS1599 禁止泄露", encoding="utf8"
+        )
+    for name, extra, body in [
+        ("bad", "polarity: negative", "危险"),
+        ("a", "expires: 2001-01-01", "A"),
+        ("b", "", "A"),
+        ("c", "", "B"),
+    ]:
+        (root / "experience" / f"{name}.md").write_text(
+            f"---\ntype: exp\nstatus: active\n{extra}\n---\n# 同名\n{body}", encoding="utf8"
+        )
+    assert hub_get(root, id_="bad")["error"] == "isolated"
+    assert "body" not in hub_get(root, id_="b0")["card"]
+    assert "blueprints" not in hub_index(root)["categories"]
+    assert not hub_search(root, "CS1599")["hits"]
+    hits = hub_search(root, "CS1599", types=["blueprint"], include_body=True)["hits"]
+    assert len(hits) == 2 and all(not h["executable"] and "body" not in h for h in hits)
+    q = hub_index(root, quality=True)["quality"]
+    assert q["total"] == 7 and len(q["blueprints"]) == 3 and len(q["duplicates"]) == 2
+    assert len(q["review_conflicts"]) == 1 and q["expired"] == ["experience/a.md"]
+    assert q["isolated"] == ["experience/bad.md"] and "危险" not in str(q)
+
+
+def test_feedback_is_separate_from_recall(tmp_path):
+    root = bootstrap(tmp_path)
+    _seed(root)
+    hub_get(root, id_="dll-lock")
+    assert not hub_index(root, quality=True)["quality"]["feedback"]
+    res = hub_get(root, id_="dll-lock", feedback="misleading")
+    assert res["ok"] and "card" not in res
+    assert hub_index(root, quality=True)["quality"]["feedback"] == {"rules/dll-lock.md": {"misleading": 1}}
+    assert not hub_get(root, id_="dll-lock", feedback="unknown")["ok"]

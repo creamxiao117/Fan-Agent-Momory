@@ -79,6 +79,11 @@ GET_SCHEMA = {
     "type": "object",
     "properties": {
         "id": {"type": "string"},
+        "feedback": {
+            "type": "string",
+            "enum": ["resolved", "unhelpful", "misleading"],
+            "description": "仅反馈实际使用结果，写审计日志，不返回正文",
+        },
         "rel_path": {"type": "string"},
         "platform": {"type": "string"},
     },
@@ -87,6 +92,7 @@ INDEX_SCHEMA = {
     "type": "object",
     "properties": {
         "types": {"type": "array", "items": {"type": "string"}},
+        "quality": {"type": "boolean", "description": "按目录只读审计重复、冲突候选、过期、隔离与蓝图，仅返回路径"},
         "include_markdown": {"type": "boolean"},
         "platform": {"type": "string"},
     },
@@ -221,7 +227,7 @@ _PLATFORM_AWARE_TOOLS: frozenset[str] = frozenset(
 # 工具的（描述, inputSchema）——给**人类卡片**用；与 tools/list 的定义同源（避免卡片与实现漂移）
 _UI_TOOL_SPECS: dict[str, tuple[str, dict]] = {
     "hub_search": ("混合检索中枢（确定性+语义）", SEARCH_SCHEMA),
-    "hub_get": ("按 slug/路径读单张卡片全文", GET_SCHEMA),
+    "hub_get": ("按 slug/路径读取过滤正文，蓝图仅返回预研索引，负面记录隔离", GET_SCHEMA),
     "hub_index": ("浏览五类目录结构", INDEX_SCHEMA),
     "hub_bootstrap": ("任务级引导：按任务型分类检索生成引导块", BOOTSTRAP_SCHEMA),
     "hub_ingest_candidate": ("候选回写（仅写 draft，不直写权威区）", INGEST_SCHEMA),
@@ -281,7 +287,7 @@ def build_server(root: Path, client: str | None = None) -> Server:
                 ),
                 Tool(
                     name="hub_get",
-                    description="按 slug/路径读单张卡片全文",
+                    description="按 slug/路径读取过滤正文，蓝图仅返回预研索引，负面记录隔离",
                     inputSchema=GET_SCHEMA,
                     _meta=_ui_meta(_UI_META["hub_get"], client_kind),
                 ),

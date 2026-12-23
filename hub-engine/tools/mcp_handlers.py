@@ -18,7 +18,7 @@ from tools.mcp_policy import (
     assert_candidate_type,
     resolve_slug,
 )
-from tools.retrieve import retrieve_with_meta
+from tools.retrieve import blueprint, eligible, isolated, retrieve_with_meta, visible
 from tools.safe_patch_handler import (
     hub_safe_patch,  # noqa: F401  转发供 H.hub_safe_patch
 )
@@ -89,6 +89,15 @@ def _hit(
         "evidence": evidence,
         "excerpt": extract_snippet(card.body, query, excerpt_limit),
     }
+    if blueprint(card.path.parent.name, card.path.stem, card.type):
+        h.update(
+            view="research_only",
+            executable=False,
+            grade="",
+            evidence="",
+            excerpt="仅供预研，禁止直接执行。" + card.path.stem[:80],
+        )
+        return h
     if score is not None:
         h["score"] = round(score, 4)
     if include_body:
@@ -452,7 +461,7 @@ def record_reuse(root: Path, rel_paths: list[str], platform: str = "unknown") ->
     return {"counted": counted, "dup_skipped": dup, "archived_skipped": arc}
 
 
-def hub_get(root: Path, id_: str = "", rel_path: str = "", platform: str = "unknown") -> dict:
+def hub_get(root: Path, id_: str = "", rel_path: str = "", platform: str = "unknown", feedback: str = "") -> dict:
     target = rel_path or id_
     if not target:
         return {
@@ -469,8 +478,30 @@ def hub_get(root: Path, id_: str = "", rel_path: str = "", platform: str = "unkn
     card = try_read_card(p)
     if card is None:
         return {"ok": False, "error": "not_found", "message": f"非卡片文件: {target}"}
-    hit = _hit(card, "get", None, root, include_body=True)
-    hit["view"] = "raw_reference"
+    from dataclasses import replace
+
+    if feedback:
+        if feedback not in ("resolved", "unhelpful", "misleading"):
+            return {"ok": False, "error": "invalid_feedback"}
+        aid = audit_id()
+        append_query_log(
+            root,
+            {
+                "action": "feedback",
+                "audit_id": aid,
+                "platform": platform,
+                "rel_path": p.relative_to(root).as_posix(),
+                "outcome": feedback,
+            },
+        )
+        return {"ok": True, "audit_id": aid, "feedback": feedback}
+    body = visible(card.body)
+    if not eligible(card.status, p.parent.name, card.extra, True, p.stem, card.type) or (
+        card.body.strip() and not body.strip()
+    ):
+        return {"ok": False, "error": "isolated", "executable": False, "message": "隔离记录，禁止作为执行方案"}
+    hit = _hit(replace(card, body=body), "get", None, root, include_body=True)
+    hit.setdefault("view", "filtered_reference")
     aid = audit_id()
     append_query_log(
         root,
@@ -487,16 +518,117 @@ def hub_get(root: Path, id_: str = "", rel_path: str = "", platform: str = "unkn
     return {"ok": True, "card": hit, "audit_id": aid}
 
 
+def _feedback_summary(root, refs):
+    from collections import Counter, defaultdict
+
+    from tools.mcp_audit import query_log_files
+
+    results = defaultdict(Counter)
+    for path in query_log_files(root)[:30]:
+        with contextlib.suppress(OSError), path.open("rb") as stream:
+            for line in stream:
+                if b'"feedback"' not in line:
+                    continue
+                with contextlib.suppress(ValueError, TypeError, AttributeError):
+                    row = json.loads(line)
+                    ref = row.get("rel_path")
+                    value = row.get("outcome")
+                    if (
+                        row.get("action") == "feedback"
+                        and ref in refs
+                        and value in ("resolved", "unhelpful", "misleading")
+                    ):
+                        results[ref][value] += 1
+    return dict(results)
+
+
+def quality_report(root, allow):
+    """只输出路径和复核信号，绝不输出历史操作。"""
+    from collections import defaultdict
+    from datetime import date
+
+    groups = defaultdict(list)
+    line_sets = []
+    refs = set()
+    titles = defaultdict(list)
+    counts = _load_reuse_counts(root)
+    report = {
+        "total": 0,
+        "blueprints": [],
+        "isolated": [],
+        "filtered": [],
+        "stale_unused": [],
+        "expired": [],
+        "unreadable": [],
+    }
+    today = date.fromisoformat(today_iso())
+    for zone in AUTHORITY_DIRS:
+        if allow and zone not in allow:
+            continue
+        for path in sorted((root / zone).glob("*.md")):
+            ref = path.relative_to(root).as_posix()
+            c = try_read_card(path)
+            if not c:
+                report["unreadable"].append(ref)
+                continue
+            refs.add(ref)
+            report["total"] += 1
+            if blueprint(zone, path.stem, c.type):
+                report["blueprints"].append(ref)
+            body = visible(c.body)
+            if isolated(c.extra) or (c.body.strip() and not body.strip()):
+                report["isolated"].append(ref)
+                continue
+            if body != c.body:
+                report["filtered"].append(ref)
+            if c.status not in {"active", "reference"}:
+                continue
+            if body.strip():
+                key = (str(c.extra.get("project", "")), body.strip())
+                groups[key].append(ref)
+                lines = frozenset(line.strip() for line in body.splitlines() if len(line.strip()) >= 12)
+                if len(lines) >= 5:
+                    line_sets.append((ref, key, lines))
+                title = re.search(r"(?m)^#\s+(.+)$", body)
+                if title and title[1].strip() not in {"结论先行", "摘要", "背景", "结论", "概述"}:
+                    titles[zone, key[0], title[1].strip().casefold()].append((ref, key))
+            with contextlib.suppress(ValueError, TypeError):
+                if (
+                    (today - date.fromisoformat(str(c.updated))).days > 180
+                    and not c.reuse_count
+                    and not counts.get(ref)
+                ):
+                    report["stale_unused"].append(ref)
+            with contextlib.suppress(ValueError, TypeError):
+                if date.fromisoformat(str(c.extra.get("expires"))) < today:
+                    report["expired"].append(ref)
+    report["feedback"] = _feedback_summary(root, refs)
+    report["near_duplicates"] = [
+        [ref, other]
+        for i, (ref, key, lines) in enumerate(line_sets)
+        for other, k, other_lines in line_sets[:i]
+        if key[0] == k[0] and key != k and len(lines & other_lines) >= 0.85 * len(lines | other_lines)
+    ]
+    report["duplicates"] = [g for g in groups.values() if len(g) > 1]
+    report["review_conflicts"] = [[ref for ref, _ in g] for g in titles.values() if len({key for _, key in g}) > 1]
+    return report
+
+
 def hub_index(
     root: Path,
     types: list[str] | None = None,
     include_markdown: bool = False,
     platform: str = "unknown",
+    quality: bool = False,
 ) -> dict:
     allow = set(types) if types else None
+    if quality:
+        return {"ok": True, "quality": quality_report(root, allow)}
     categories = {}
     for sub in AUTHORITY_DIRS:
         if allow is not None and sub not in allow:
+            continue
+        if sub == "blueprints" and not allow:
             continue
         d = root / sub
         if not d.exists():
@@ -504,7 +636,11 @@ def hub_index(
         items = []
         for p in sorted(d.glob("*.md")):
             c = try_read_card(p)
-            if c is not None and c.status != "archived":
+            if (
+                c is not None
+                and eligible(c.status, sub, c.extra, sub == "blueprints", p.stem, c.type)
+                and visible(c.body).strip()
+            ):
                 items.append(
                     {
                         "slug": p.stem,
@@ -516,9 +652,7 @@ def hub_index(
         categories[sub] = items
     res = {"ok": True, "categories": categories}
     if include_markdown:
-        idx = root / "INDEX.md"
-        if idx.exists():
-            res["index_markdown"] = idx.read_text(encoding="utf-8")[:32768]
+        res["index_markdown"] = "\n".join(f"- {zone}/ {len(entries)} 张" for zone, entries in categories.items())
     aid = audit_id()
     append_query_log(
         root,
@@ -636,8 +770,9 @@ def hub_bootstrap(
     # 按 **grade** 分层渲染（而不是按子区分组）：agent 需要的顺序是
     # "先别违反铁律 → 再参考已验证方案 → 最后看别人踩过的坑"，不是"先看 rules/ 再看 experience/"。
     flat = [h for b in blocks for h in b["hits"]]
+    refs = [h for h in flat if h.get("view") == "research_only"]
     for title, grades in GRADE_SECTIONS:
-        picked = [h for h in flat if (h.get("grade") or "") in grades]
+        picked = [h for h in flat if h not in refs and (h.get("grade") or "") in grades]
         if not picked:
             continue
         lines.append(title)
@@ -647,6 +782,9 @@ def hub_bootstrap(
             # （否则 grade=task 的卡与随手记无异，白验证了）
             etag = f"[{h['evidence']}] " if h.get("evidence") else ""
             lines.append(f"- {tag}{etag}{h['rel_path']} — {h['excerpt']}")
+    if refs and len(lines) > 1:
+        lines.append("### 仅供预研，禁止直接执行")
+        lines.extend(f"- {h['rel_path']}" for h in refs)
     if len(lines) == 1:  # 全部 hit 都没有 grade（存量卡未标注）→ 退回平铺，不静默丢内容
         for b in blocks:
             lines.append(f"### {b['kind']}")
@@ -866,9 +1004,9 @@ TOOL_HINTS: dict[str, dict[str, str]] = {
         "returns": "hits[]：slug / grade / evidence / title / excerpt；含 query、命中数、耗时。",
     },
     "hub_get": {
-        "what": "按 slug 或路径读**单张卡的全文**（检索结果只给摘要，要全文用这个）。",
+        "what": "按 slug 或路径读取过滤后的卡片，隔离负面记录，蓝图仅供预研。",
         "boundary": "只读。路径必须在中枢内（越界会被拒绝）。",
-        "returns": "单张卡的 frontmatter + 正文全文。",
+        "returns": "卡片元数据及可见正文，或预研索引、隔离提示。",
     },
     "hub_index": {
         "what": "浏览中枢的目录结构（各权威区有哪些卡、怎么组织的）。",
@@ -929,8 +1067,8 @@ def _hub_snapshot(root: Path) -> dict:
             continue
         for line in idx.read_text(encoding="utf-8", errors="ignore").splitlines():
             m = re.match(r"^-\s+`?([a-zA-Z0-9_\-.]+)`?\s{2,}(.+)$", line.rstrip())
-            if m:
-                samples.append((m.group(1), m.group(2).strip()[:90]))
+            if m and not m[1].endswith("-blueprint"):
+                samples.append((m[1], "按需检索"))
             if len(samples) >= 4:
                 break
         if samples:
