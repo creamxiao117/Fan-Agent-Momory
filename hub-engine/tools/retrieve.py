@@ -14,6 +14,7 @@
 import contextlib
 import re
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 from common.authority import CARD_DIRS as _ACTIVE_DIRS
@@ -135,7 +136,7 @@ def _anti_triggers(card: Card) -> set[str]:
 
 
 def _card_text(c: Card) -> str:
-    return c.body + " " + " ".join(c.tags)
+    return visible(c.body) + " " + " ".join(c.tags)
 
 
 class _CorpusIndex:
@@ -594,6 +595,50 @@ def _fused_semantic(root: Path, query: str, top_k: int = 5, n: int = 2, mode: st
     return _with_vector_champion(_rrf_fuse(word_scored, vec_scored, top_k), vec_scored, top_k)
 
 
+def _covers_terms(card, body, query, terms):
+    """英文诊断串至少覆盖三分之二的标识符，避免仅凭语言与通用工具命中。"""
+    if query in {card.type, card.path.stem.casefold()} or query in {
+        str(t).casefold() for t in card.extra.get("route_terms") or []
+    }:
+        return True
+    fields = " ".join([card.path.stem, *card.tags, body]).casefold()
+    tokens = set(re.findall(r"[a-z0-9_]+", fields))
+    return 3 * len(tokens & terms) >= 2 * len(terms)
+
+
+def _research_match(card, query, terms):
+    if terms:
+        return terms <= set(card.path.stem.casefold().split("-"))
+    # 中文预研要求完整标签和另一个独立词根，避免仅凭通用词或嵌套标签命中。
+    tags = {t for t in card.tags if re.match(r"^[\u4e00-\u9fff]{2}", t)}
+    return any(
+        t in query and any(other[:2] not in t and other[:2] in query.replace(t, " ") for other in tags) for t in tags
+    )
+
+
+def _direct_matches(pool, select, query, codes, terms, plans_only):
+    """None 允许语义回退，空列表表示精确诊断码没有匹配。"""
+    from tools.task_tier import error_codes
+
+    if codes:
+        return select((c, None) for c in pool if codes <= error_codes(c.path.stem + " " + _card_text(c)))
+    exact = select((c, None) for c in pool if c.path.stem.casefold() == query)
+    if exact:
+        return exact
+    if plans_only:
+        named = select((c, None) for c in pool if _research_match(c, query, terms))
+        if named:
+            return named
+    return (
+        select(
+            (c, None)
+            for c in pool
+            if c.type == "rule" and query in {str(t).casefold() for t in c.extra.get("route_terms") or []}
+        )
+        or None
+    )
+
+
 def retrieve_with_meta(
     root: Path,
     query: str,
@@ -626,6 +671,12 @@ def retrieve_with_meta(
     if not query.strip() or top_k <= 0:
         return "empty", []
 
+    q = query.strip().casefold()
+    codes = error_codes(query)
+    terms = set(re.findall(r"(?<![a-z0-9_])[a-z_][a-z0-9_]{2,}", q)) - {"the", "and", "for", "how", "with", "blueprint"}
+    plans_only = research and allowed_types == {"blueprint"}
+    strict = bool(terms and (q.isascii() or plans_only) and not codes)
+
     def select(scored):
         selected = []
         seen = set()
@@ -639,8 +690,10 @@ def retrieve_with_meta(
         for card, score in scored:
             if project and project_name(card) not in {"", project.casefold()}:
                 continue
+            plan = blueprint(card.path.parent.name, card.path.stem, card.type)
+            kind = "blueprint" if plan else card.type
             if (
-                (allowed_types is not None and card.type not in allowed_types)
+                (allowed_types is not None and kind not in allowed_types)
                 or not eligible(card.status, card.path.parent.name, card.extra, research, card.path.stem, card.type)
                 or card.path in seen
             ):
@@ -648,7 +701,9 @@ def retrieve_with_meta(
             body = visible(card.body)
             if not body.strip() and card.body.strip():
                 continue
-            if blueprint(card.path.parent.name, card.path.stem, card.type):
+            if strict and not _covers_terms(card, body, q, terms):
+                continue
+            if plan:
                 if references >= 2:
                     continue
                 references += 1
@@ -659,26 +714,14 @@ def retrieve_with_meta(
                 break
         return selected
 
-    codes = error_codes(query)
-    if codes:
-        exact = select(
-            (c, None)
-            for c in _filter_cards_by_tags(_index(root).cards, tags)
-            if codes <= error_codes(c.path.stem + " " + " ".join(c.tags) + " " + visible(c.body))
-        )
-        return "deterministic", exact
-    preferred = select(
-        (c, None)
-        for c in _filter_cards_by_tags(_index(root).cards, tags)
-        if c.type == "rule"
-        and query.strip().casefold() in {str(t).casefold() for t in c.extra.get("route_terms") or []}
-    )
+    pool = _filter_cards_by_tags(_index(root).cards, tags)
+    direct = _direct_matches(pool, select, q, codes, terms, plans_only)
+    if direct is not None:
+        return "deterministic", direct
     hits = deterministic_retrieve(root, query, mode, tags=tags)
     chosen = select((c, None) for c in hits)
     if chosen and _det_is_decisive(query, [c for c, _ in chosen]):
-        return "deterministic", select(preferred + chosen)
-    if preferred:
-        return "deterministic", select(preferred + chosen)
+        return "deterministic", chosen
     scored = _fused_semantic(root, query, max(top_k, 30), n, mode)
     return "semantic", select(scored) or chosen
 
@@ -707,7 +750,7 @@ _HISTORY = re.compile(
     r"历史失败|失败历史|失败方案|失败案例|错误示范|错误做法|反例|废弃方案|负面经验|"
     r"failure_history|已废弃|已退役|历史口径|旧方案|反面示例|失败尝试|修订记录|"
     r"失败路径(?=$|[\s：:])|失败记录|错误示例|无效方案|反模式|禁止照抄|"
-    r"negative experience|failed approach|bad example|anti-pattern",
+    r"negative experience|failed approach|bad example|anti-pattern|失败做法|失败步骤|错误方案|failed attempt|what failed",
     re.I,
 )
 
@@ -739,6 +782,7 @@ def eligible(status, zone, meta, research=False, stem="", kind=""):
     return status == "active"
 
 
+@lru_cache(maxsize=2048)
 def visible(text: str) -> str:
     """删除划掉的文本和标明的失败分节，避免仅截掉标题、遗留操作步骤。"""
     # 整行隔离，避免“~~禁止~~写入”在去掉删除线后变成肯定指令。

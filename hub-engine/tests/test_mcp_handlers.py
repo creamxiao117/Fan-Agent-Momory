@@ -620,3 +620,33 @@ def test_feedback_is_separate_from_recall(tmp_path):
     assert res["ok"] and "card" not in res
     assert hub_index(root, quality=True)["quality"]["feedback"] == {"rules/dll-lock.md": {"misleading": 1}}
     assert not hub_get(root, id_="dll-lock", feedback="unknown")["ok"]
+
+
+def test_route_abstains_and_keeps_explicit_research(tmp_path):
+    root = bootstrap(tmp_path)
+    (root / "experience" / "local.md").write_text(
+        "---\ntype: exp\nstatus: active\n---\nPython pytest\n## Failed attempt\nZebraCase\n", encoding="utf8"
+    )
+    (root / "experience" / "quartz-parser-blueprint.md").write_text(
+        "---\ntype: exp\nstatus: active\n---\n内部设计", encoding="utf8"
+    )
+    assert not hub_search(root, "Python pytest UnrelatedPkg UnknownArg")["hits"]
+    assert hub_search(root, "Python pytest UnknownArg")["hits"]
+    assert not hub_search(root, "ZebraCase pytest")["hits"]
+    assert not hub_search(root, "python unrelatedpkg unknownarg")["hits"]
+    assert hub_search(root, "Python pytest")["hits"][0]["slug"] == "local"
+    assert not hub_search(root, "quartz")["hits"]
+    hits = hub_search(root, "Quartz 蓝图", types=["blueprint"], include_body=True)["hits"]
+    assert hits[0]["slug"] == "quartz-parser-blueprint"
+    assert not hits[0]["executable"] and "内部设计" not in str(hits)
+
+
+def test_research_tag_match_keeps_negative_text_hidden(tmp_path):
+    root = bootstrap(tmp_path)
+    for name, tags in [("a", "测试, 测试框架"), ("b", "测试, 反例固化")]:
+        (root / "blueprints" / f"{name}.md").write_text(
+            f"---\ntype: blueprint\nstatus: reference\ntags: [{tags}]\n---\n预研\n## 失败步骤\nBLOCKED", encoding="utf8"
+        )
+    hits = hub_search(root, "通过测试寻找反例", types=["blueprint"], include_body=True)["hits"]
+    assert [h["slug"] for h in hits] == ["b"]
+    assert "BLOCKED" not in str(hits) and hits[0]["executable"] is False
