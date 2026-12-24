@@ -1,19 +1,18 @@
 # WORK.md（当前状态 · 唯一来源）
 
-更新于：~~**2026-11-21**~~ ~~**2026-12-18**~~ **2026-12-19** · 架构重构主体已落地：判据 **C1–C7 通过，C8 已重定义**
+更新于：**2026-12-24** · 架构重构主体已落地：判据 **C1–C7 通过，C8 已重定义**；**P0 闭环 + agy 接入已完成**
 
 > 明细 `docs/superpowers/retro/work-history.md`｜重构计划 `docs/compose/plans/2026-10-02-hub-architecture-refactor.md`｜逐轮 `RUNLOG.md`
 
-## 当前状态（卡片/测试/grade/账本=2026-11-21，其余 2026-11-02）
+## 当前状态（2026-12-24 实测）
 
-- 卡片 **750**（blueprints 246/experience 382/methodology 77/projects 24/rules 13/longterm 8）；lint **全 0**
-- 巡检 **10 步**（+`read_side_consistency`）；**pytest 993 passed**；健康 **100.0/100** ⇒ ✅ exit 0
-  ⚠️ 门禁只证明「读到的数据自洽」，不证明「读的是对的数据」——2026-11-21 已修 6 处（见~~下「✅ 已修复」~~→ work-history.md「WORK.md 迁出 · 2026-12-18」），但该门禁缺口本身仍在。
+- 卡片 **917**；`vector.db` **897 docs / stale=0**（A3 可见正文口径）；`recall@5=93%`（`recall@1=74%`，蓝图占位 **0.0%**）
+- 巡检 **10 步**；**pytest 1104 passed**（AutoDeBug `runtime_readonly_dirs` 隔离沙盒 0 失败 / 0 跳过）；`inventory` **114 条**零漂移
 - **门禁 9→3 且 scope-gated**（`common/gate_scope.py`，按 staged 触发）⇒「他人未提交改动阻断提交」缺陷已消除
-- **grade 覆盖 100%**（iron 7/proven 136/domain 214/pitfall 45/task 302）；**L1 由 `grade=iron` 派生**；**正交轴 `evidence`**（t1 92·measured 57）
-- 平台元数据**单源**（`hub.config.yaml`）；账本 `capabilities.json|md`+`INVENTORY.json`（**114 条**：keep 107·manual-cli 7·unused 0）
-- **pi 接入**：MCP 已通（7 工具）· `agent/AGENTS.md` 托管块已注入 · `memory-hub.ts` 扩展 5 命令 · 回写落 `pi_draft/`
-- 定时链：07:30 巡检 / 00:35 夜间合并 / 06:00 密钥哨兵 / 09:00 清理 + Hermes 5 任务（晨报→提升→star-distill+T1→周六评测）
+- **grade 覆盖 100%**（L1 由 `grade=iron` 派生；正交轴 `evidence`）
+- 平台元数据**单源**（`hub.config.yaml`）；账本 `capabilities.json|md`+`INVENTORY.json`（含 **agy**，7 平台 0 缺口）
+- **pi 接入**：MCP 已通 · `agent/AGENTS.md` 托管块 · 回写 `pi_draft/`；**agy 接入**：完整贡献者（`agy_draft/`）· `usage-monitor` 预算接入 · 条件规则 `~/.gemini/config/rules/memory-hub.md`
+- 定时链：07:30 巡检 / 00:35 夜间合并 / 06:00 密钥哨兵 / 09:00 清理 + Hermes 5 任务
 
 ## 活跃待办（按优先级）
 
@@ -23,7 +22,8 @@
 | **B3–B4** | ✅ agy 预案卡补 `grade: domain`（消 audit P0）+ `capability_scan --write`（漂移=Codex 升级改 node_repl 路径）→ `--check` PASS | — |
 | **B5** | ✅ confirm/ingest 删除边界加固（2026-12-18）：`_protect_minus_own` 把「预改脏源文件」的删除交回提交域（confirm 的 src+pred / ingest 的 consumed 草稿）；先证红（旧代码 2 failed）后修，全量 **1050 passed** | 经验卡 `2026-12-18-sync-protect-exempts-own-deletions-ghost-tracking` · 中枢补全提交 `ca7ecc9` |
 | **B6** | **PYTHONPATH 注入劫持根治**（待办）：Hermes 注入 3.14 site-packages 抢在 `.venv`(3.11) 前 ⇒ numpy ABI 崩溃 → embed degraded；现 workaround=`PYTHONPATH=` 前缀；根治=引擎/巡检启动自清 + 单测钉住（注入源头未定位） | 经验卡 `2026-12-18-hermes-pythonpath-hijacks-venv-numpy-abi` · 2026-12-18 实测 |
-| **B7** | ✅ 审查修复 P1×9+P2×5（2026-12-19）：5 批 5 commit `7d16fa4`→`885edca`（安全/数据完整性/CRLF 根治/正确性/P2 假绿）；先证红 ×5 测试文件；全量 **1084 passed**；`engine.py lint` 905 卡 exit 0。报告数字修正：CRLF 污染 **663 文件**（中枢 519+根仓 144）、resolve_python **38 行/17 文件**、裸 `write_text` **89 处**、P1-9 未提交草稿即永久丢 | 待拍板：663 文件 `git add --renormalize`（批 3 遗留） |
+| **B7** | ✅ 审查修复 P1×9+P2×5（2026-12-19，全量 1084 passed） | 延后：663 文件 `git add --renormalize`（CRLF 清理） |
+| **B8** | ✅ P0 闭环 + agy 完整贡献者接入 + AutoDeBug 隔离验收（2026-12-24）：多平台预算（agy 读 `usage-monitor` 快照）/分级兜底（`match_scope`）/A3 失败隔离/双仓策略单源；`agy` 登记 `hub.config.yaml`+`platform_bridge`+`capabilities.*`（1000/1000）；`vector.db` 备份核验 `897/stale=0`；`.check-code.toml` 启用 `runtime_readonly_dirs` + `flywheel.py` 转 LF | 详 `RUNLOG.md` R39 |
 
 > A1–A10 已核销行、2026-11-21 体检 6 缺陷、2026-11-13 指针化 → 迁出至 `docs/superpowers/retro/work-history.md`「WORK.md 迁出 · 2026-12-18」（l0 预算分项帽 5000，实测 5521 超标）
 
@@ -40,7 +40,7 @@ C1 分型单源 `task_tier.py` · C2 平台登记单源 `hub.config.yaml` · C3 
 - **提交时**（两仓同钩子 `gate_runner.py`）：`code`→ruff×2 · `text`→编码+markdownlint · `l0`→预算+render_index --check；退出码 0/1/2/3
 - **每日** 07:30 巡检 9 步 · 00:35 夜间合并 · 06:00 密钥哨兵 · 09:00 清理
 - **手动** `recall_regression`（58 条金标准，退出码 2=未达 90%）· `inventory --check`
-- 验收：`.venv\Scripts\python.exe -m pytest` → ~~**969 用例**~~ ~~**1050 用例**~~ **1084 用例**（2026-12-19 批 5 全量实测）；ruff 全绿；主仓 CI 全绿（`43434141079`）12/12
+- 验收：`.venv\Scripts\python.exe -m pytest` → **1104 用例**（2026-12-24 实测全绿）；ruff 全绿；AutoDeBug `runtime_readonly_dirs` 隔离验收接入
 
 ## 禁止 / 注意
 

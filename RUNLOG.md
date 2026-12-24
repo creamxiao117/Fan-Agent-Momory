@@ -2,6 +2,14 @@
 
 按轮次（R1…）追加；每条含巡检/门禁结果、决策与进行中的事项。当前状态见 `WORK.md`。
 
+## [2026-12-24] R39 | P0 闭环收口 + agy 完整贡献者接入 + AutoDeBug `runtime_readonly_dirs` 隔离验收
+
+- **P0 闭环**：多平台上下文预算（`agy` 只读 `usage-monitor` 插件公开快照 `cli-status-snapshot.json`，严禁爬内部库；`unknown` 禁借用 `CODEX_THREAD_ID`；`hub_get` 接预算门控）；选项 B 分级兜底（`match_scope` + `unmatched_terms`）；选项 A3 失败经验隔离（结构化/显式 marker/窄化失败标签 + 围栏状态机 + 行内反引号豁免）；双仓单一策略源（`common/authority.py` 镜像至 `202612-AutoDeBug`）。
+- **agy 完整贡献者接入**：`platform_bridge.ADAPTER_REGISTRY` 补 `agy`；`AgentMemoryHub/hub.config.yaml` 登记 `agy`（贡献者、写 `agy_draft/`、不设 `memory_dir/target_file` 且 `auto_repair: false`，绝不改写 `~/.gemini/config/rules/`；棘轮与目标线精准对齐实测 `1000`）；`capability_scan --write/--check` 与 `capability_reconcile` 零缺口零告警；挂载 `~/.gemini/config/mcp_config.json`（`agent_memory_hub`）并新建条件规则 `~/.gemini/config/rules/memory-hub.md`；端到端 MCP smoke 实测自动读取 `usage-monitor` 实时上下文（54.1%→`light`，55.2%→`deep`）。
+- **向量库与召回**：`vector.db` 备份至外部 `%LOCALAPPDATA%\AutoDeBug\evidence\backups\vector.db.bak-20261224`；核验 00:35 夜间链已按 A3 口径更新为 `docs=897`、`stale_total=0`；`recall_regression --mode word` 实测 `recall@5 = 93%`、`recall@1 = 74%`、`蓝图占位 = 0.0%`（达标）。
+- **门禁与隔离验收**：`.check-code.toml` 启用 `runtime_readonly_dirs = ["AgentMemoryHub"]` 并排除 `work/_archive`、`docs/archive`；`.ruff.toml` 对齐 `hub-engine/pyproject.toml` `[lint]`；修 `gate_scope.py` `_norm()` 隐藏路径首点及 3 处 `ENC-PY-PIPE-NO-ENV`；`flywheel.py` 规范化为 LF；AutoDeBug 侧补 `runtime_readonly_dirs`、pytest 默认超时 300s→600s、修复 `_autodebug_pytest_plugin.py` 懒加载模块 `__getattr__` 缺陷；沙盒实测 **1104/1104 Pytest 全绿**（0 失败 / 0 跳过）。
+- **延后观察项**：B6（Hermes `PYTHONPATH` 注入劫持 `.venv`）、1–2 周真实运行数据复盘、B7 遗留 663 文件 `git add --renormalize` 全仓 CRLF 清理（本次保留 `test_retrieve.py` / `test_semsearch.py` / `platform_bridge.py` 原 CRLF 不放大 diff）。
+
 ## [2026-12-19] R38 | 审查修复 P1×9 + P2×5 全部完成（批 1–5）· 提交 `7d16fa4` / `532369d` / `da01337` / `d0285e6` / `885edca`
 
 - 批 5（P2 假绿 ×5）：`status.py` 畸形 hit_count 容错（先解析后计数，坏行跳过不崩系统计）；`lint()` 坏配置上浮 `platform_memory_config_error`（YAMLError 系错误串带基类名，`ParserError` 等子类可辨识）+ `cmd_lint` 显式打印；**13 处**追加写补 `newline="\n"`（报告只点 1 处，类修）；`load_engine_config` 可选 `hub_root`（显式 root 优先于硬推路径）；P2-3 三脚本核实 2026-11-21 已修 ⇒ 转回归钉桩。
