@@ -268,6 +268,7 @@ ADAPTER_REGISTRY: dict[str, type[Adapter]] = {
     "mavis": MdSectionAdapter,  # MiniMax Code（2026-09-19 显式登记）
     "deepseek": MdSectionAdapter,  # DeepSeek Harness / DSH（2026-09-19 显式登记）
     "pi": MdSectionAdapter,  # pi coding agent（2026-10-02 接入；用户级 agent dir/AGENTS.md）
+    "agy": MdSectionAdapter,  # Antigravity（2026-12-24 完整贡献者接入）
 }
 # 历史：`trae` 曾在此显式登记（## 分段）。2026-10-05 用户裁定 trae 退役、降为普通工作区，
 # 已从 hub.config.yaml 的 platforms 与本注册表同时移除——**两处必须同改**，否则

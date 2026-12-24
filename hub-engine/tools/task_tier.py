@@ -35,6 +35,8 @@ import re
 from pathlib import Path
 from typing import Literal
 
+from common.authority import budget, error_codes
+
 Tier = Literal["light", "code", "hub", "sync", "project"]
 
 # ── 唯一表 ①：规范型 → 检索子区 ─────────────────────────────────
@@ -286,8 +288,10 @@ __all__ = [
     "TASK_KIND_TYPES",
     "TIER_SCOPE",
     "Tier",
+    "budget",
     "check_l1_shape",
     "classify",
+    "error_codes",
     "l1_cards",
     "resolve_kind",
     "scope_for",
@@ -312,27 +316,3 @@ def route_scope(kind: str, context: str) -> tuple[str, ...]:
     if code_task or error_codes(context) or any(w in text for w in ("修复", "排错", "报错", "bug", "故障")):
         scopes.extend(("experience", "projects", "rules"))
     return tuple(dict.fromkeys(z for z in scopes if z != "blueprints" or kind == "ideation"))
-
-
-_CODE = re.compile(
-    r"(?<![a-z0-9])(?:netsdk|nu|cs|msb|lnk|c|rc|ts|py|err|e|f|w|b|ruff|ca|ide|bc|vst|syslib|winerror)\d{3,8}(?![a-z0-9])",
-    re.I,
-)
-
-
-def budget(limit: int, usage: float | None) -> tuple[int, str]:
-    if usage is None:
-        return limit, "unknown"
-    if not 0 <= usage <= 100:
-        raise ValueError("上下文占用必须在 0 到 100 之间")
-    if usage > 65:
-        return 0, "pause"
-    if usage > 55:
-        return min(limit, 1), "deep"
-    if usage > 40:
-        return min(limit, 3), "light"
-    return limit, "normal"
-
-
-def error_codes(query: str) -> set[str]:
-    return {code.lower() for code in _CODE.findall(query)}

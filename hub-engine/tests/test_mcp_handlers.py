@@ -406,11 +406,18 @@ def test_project_filter_and_failed_card(tmp_path):
 def test_mixed_history_sections():
     from tools.retrieve import visible
 
-    text = "# 合并经验（含附录反例）\n## 结论\n保留独立卡\n## 反例\n危险操作\n## 验证\n禁止覆盖"
+    text = "# 合并经验（含附录反例）\n## 结论\n保留独立卡\n## 失败方案\n危险操作\n## 验证\n禁止覆盖"
     view = visible(text)
     assert "保留独立卡" in view and "禁止覆盖" in view and "危险操作" not in view
     assert not visible("# 失败方案\n## 子步骤\n危险操作").strip()
     assert visible("~~禁止~~写入原仓库\n下一行").strip() == "下一行"
+    # A3：显式隔离标记、行内反引号豁免、修订行剥离删除线保留现行规则
+    iso = '保留前\n<!-- hub:isolate:start reason="failed" -->\n危险隔离\n<!-- hub:isolate:end -->\n保留后'
+    iso_v = visible(iso)
+    assert "保留前" in iso_v and "保留后" in iso_v and "危险隔离" not in iso_v
+    assert "`~~旧内容~~`" in visible("用 `~~旧内容~~` 标记修订。")
+    rev = visible("2026-12-22 修订。~~45% 才开始节流~~，按用户裁定改为超过 40% 合并节流。")
+    assert "45% 才开始节流" not in rev and "改为超过 40% 合并节流" in rev
 
 
 def test_codex_context_sample_bound_to_thread(tmp_path, monkeypatch):
@@ -476,7 +483,7 @@ def test_forecast_stops_reads_and_preserves_state(tmp_path, monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("红区不应检索")
 
-    monkeypatch.setattr(mcp_handlers, "retrieve_with_meta", forbidden)
+    monkeypatch.setattr(mcp_handlers, "retrieve_with_scope", forbidden)
     state = {
         "goal": "检查提交",
         "constraints": ["未授权写入"],
@@ -580,8 +587,11 @@ def test_failure_labels():
     assert isolated({"result": " FAILED "})
     assert "清框" in visible("# 失败路径清框")
     assert "危险" not in visible("## ~~失败方案~~\n危险")
-    for marker in ["**失败方案**", "- 负面经验：", "1. Bad example", "反模式"]:
+    for marker in ["**失败方案**", "- 负面经验：", "1. Bad example", "## 失败步骤", "Failed attempt", "What failed"]:
         assert visible(f"保留\n{marker}\n危险\n## 已验证\n正确").split() == ["保留", "##", "已验证", "正确"]
+    # A3：高价值正向护栏标题（反模式/反例）与散文对比句不再被误删
+    assert "永远不要覆盖" in visible("## 反模式（严禁）\n永远不要覆盖")
+    assert "新做法如下" in visible("相比旧方案，新做法如下：")
 
 
 def test_quality_and_isolated_views(tmp_path):
@@ -630,15 +640,131 @@ def test_route_abstains_and_keeps_explicit_research(tmp_path):
     (root / "experience" / "quartz-parser-blueprint.md").write_text(
         "---\ntype: exp\nstatus: active\n---\n内部设计", encoding="utf8"
     )
-    assert not hub_search(root, "Python pytest UnrelatedPkg UnknownArg")["hits"]
-    assert hub_search(root, "Python pytest UnknownArg")["hits"]
-    assert not hub_search(root, "ZebraCase pytest")["hits"]
-    assert not hub_search(root, "python unrelatedpkg unknownarg")["hits"]
-    assert hub_search(root, "Python pytest")["hits"][0]["slug"] == "local"
+    # Option B 分级兜底：2/4 命中（>=50% 且 >=2 个非噪声词）→ project_or_domain；
+    # 仅 1 个技术词命中 → generic_fallback；无有效技术词（仅未知词+噪声词）→ 严格弃权。
+    r_fb = hub_search(root, "Python pytest UnrelatedPkg UnknownArg")
+    assert r_fb["match_scope"] == "project_or_domain"
+    assert r_fb["hits"] and "unrelatedpkg" in r_fb["unmatched_terms"] and "unknownarg" in r_fb["unmatched_terms"]
+    r_z = hub_search(root, "ZebraCase pytest")
+    assert r_z["match_scope"] == "generic_fallback" and "zebracase" in r_z["unmatched_terms"]
+    assert "ZebraCase" not in str(r_z["hits"])
+    r_none = hub_search(root, "NebulaAbsentLib Debug")
+    assert not r_none["hits"] and r_none["match_scope"] == "none"
+    r_py = hub_search(root, "python unrelatedpkg unknownarg")
+    assert r_py["match_scope"] == "generic_fallback" and "unknownarg" in r_py["unmatched_terms"]
+    r_exact = hub_search(root, "Python pytest")
+    assert r_exact["match_scope"] == "exact" and r_exact["hits"][0]["slug"] == "local"
     assert not hub_search(root, "quartz")["hits"]
     hits = hub_search(root, "Quartz 蓝图", types=["blueprint"], include_body=True)["hits"]
     assert hits[0]["slug"] == "quartz-parser-blueprint"
     assert not hits[0]["executable"] and "内部设计" not in str(hits)
+
+
+def test_ideation_blueprint_only_shows_warning_heading(tmp_path):
+    root = bootstrap(tmp_path)
+    (root / "blueprints" / "demo-plan.md").write_text(
+        "---\ntype: blueprint\nstatus: reference\ntags: [demoplan]\n---\n预研正文内容\n",
+        encoding="utf-8",
+    )
+    res = hub_bootstrap(root, task_kind="ideation", context="demoplan", platform="agy")
+    assert res["hit_count"] == 1
+    assert "### 仅供预研，禁止直接执行" in res["markdown"]
+    assert "### blueprints" not in res["markdown"]
+    assert "预研正文内容" not in res["markdown"]
+
+
+def test_py312_not_treated_as_error_code(tmp_path):
+    from tools.task_tier import error_codes
+
+    assert error_codes("py312 pytest") == set()
+    root = bootstrap(tmp_path)
+    (root / "experience" / "pt.md").write_text(
+        "---\ntype: exp\nstatus: active\ntags: [pytest]\n---\npytest 测试经验\n",
+        encoding="utf-8",
+    )
+    res = hub_search(root, "py312 pytest")
+    assert res["hits"] and res["match_scope"] == "generic_fallback"
+    assert "py312" in res["unmatched_terms"]
+
+
+def test_agy_plugin_usage_and_hub_get_budget(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    from tools.compress import agy_plugin_usage, context_plan
+
+    snap_dir = tmp_path / "um_data"
+    snap_dir.mkdir()
+    snap_file = snap_dir / "cli-status-snapshot.json"
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+
+    def write_snap(pct, cid="conv-aaa", running=1, ts_ms=now_ms):
+        snap_file.write_text(
+            json.dumps(
+                {
+                    "updatedAtMs": ts_ms,
+                    "runningCount": running,
+                    "activeConversation": {"cascadeId": cid, "usedPct": pct},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    monkeypatch.setenv("USAGE_MONITOR_DATA_DIR", str(snap_dir))
+    monkeypatch.setenv("ANTIGRAVITY_GEMINI_DIR", str(tmp_path / "empty_gemini"))
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-aaa")
+    write_snap(48.5)
+    u = agy_plugin_usage()
+    assert u is not None and u["source"] == "agy_usage_monitor_plugin" and u["current_percent"] == 48.5
+    cp = context_plan(auto_context=True, platform="agy")
+    assert cp["current_percent"] == 48.5 and cp["source"] == "agy_usage_monitor_plugin"
+
+    # 会话 ID 不匹配 → 拒绝串扰
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-bbb")
+    assert agy_plugin_usage() is None
+
+    # 共享进程无会话 ID 且多会话并行 → 拒绝猜测
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
+    write_snap(50.0, running=2)
+    assert agy_plugin_usage() is None
+
+    # 过期快照 → 拒绝
+    stale_ms = int((datetime.now(timezone.utc) - timedelta(minutes=15)).timestamp() * 1000)
+    write_snap(50.0, running=1, ts_ms=stale_ms)
+    assert agy_plugin_usage() is None
+
+    # hub_get 分级预算（light/deep 压缩，pause 拦截）
+    root = bootstrap(tmp_path / "hub")
+    (root / "rules" / "long.md").write_text(
+        "---\ntype: rule\nstatus: active\ntags: [demo]\n---\n# 标题\n首段要点。\n## 示例\n"
+        + "冗余示例行。\n" * 10
+        + "## 参考\n参考资料链接。\n",
+        encoding="utf-8",
+    )
+    r_light = hub_get(root, id_="long", context_percent=45)
+    assert r_light["budget"] == "light" and "首段要点" in r_light["card"]["body"]
+    r_deep = hub_get(root, id_="long", context_percent=60)
+    assert r_deep["budget"] == "deep" and "冗余示例行" not in r_deep["card"]["body"]
+    r_pause = hub_get(root, id_="long", context_percent=70)
+    assert r_pause["budget"] == "pause" and r_pause["skipped"] is True and r_pause["card"] is None
+
+
+def test_compact_state_chinese_guard_narrowed():
+    from tools.compress import compact_state
+
+    state = {
+        "goal": "验收",
+        "transient": [
+            "文件未变更跳过",
+            "不同目录扫描完成",
+            "禁止修改源项目",
+            "未授权推送",
+        ],
+    }
+    res = compact_state(state, "pause")
+    kept = res["state"]["transient"]
+    assert "禁止修改源项目" in kept and "未授权推送" in kept
+    assert "文件未变更跳过" not in kept and "不同目录扫描完成" not in kept
 
 
 def test_research_tag_match_keeps_negative_text_hidden(tmp_path):

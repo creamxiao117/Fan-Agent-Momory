@@ -314,9 +314,9 @@ def validate_gold(root: Path) -> list[str]:
 def _load_retrieve():
     """延迟导入：让 --help 在依赖缺失时也能用。"""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from tools.retrieve import retrieve
+    from tools.retrieve import retrieve_with_meta
 
-    return retrieve
+    return retrieve_with_meta
 
 
 def _rank_of(hits, slug: str) -> int | None:
@@ -328,11 +328,24 @@ def _rank_of(hits, slug: str) -> int | None:
 
 
 def run(root: Path, mode: str, top_k: int, n: int = 2) -> dict:
-    """跑一轮金标准，返回统计与逐条结果。"""
-    retrieve = _load_retrieve()
+    """跑一轮双轨金标准（常规轨道 + 显式蓝图预研轨道），返回统计与逐条结果。"""
+    retrieve_with_meta = _load_retrieve()
     rows = []
     for case in GOLD:
-        hits = retrieve(root, case.query, top_k=top_k, n=n, mode=mode)
+        is_bp_target = case.slug.endswith("-blueprint")
+        if is_bp_target:
+            _ch, scored = retrieve_with_meta(
+                root,
+                case.query,
+                top_k=top_k,
+                n=n,
+                mode=mode,
+                allowed_types={"blueprint"},
+                research=True,
+            )
+        else:
+            _ch, scored = retrieve_with_meta(root, case.query, top_k=top_k, n=n, mode=mode)
+        hits = [c for c, _ in scored]
         rank = _rank_of(hits, case.slug)
         pools = ["blueprint" if getattr(c, "type", "") == "blueprint" else "core" for c in hits]
         rows.append(
@@ -340,7 +353,7 @@ def run(root: Path, mode: str, top_k: int, n: int = 2) -> dict:
                 "query": case.query,
                 "slug": case.slug,
                 "rank": rank,
-                "target_pool": "blueprint" if case.slug.endswith("-blueprint") else "core",
+                "target_pool": "blueprint" if is_bp_target else "core",
                 "pools": pools,
                 "returned": [c.path.name for c in hits],
             }
@@ -348,12 +361,15 @@ def run(root: Path, mode: str, top_k: int, n: int = 2) -> dict:
     total = len(rows)
     hit5 = sum(1 for r in rows if r["rank"] is not None)
     hit1 = sum(1 for r in rows if r["rank"] == 1)
+    core_rows = [r for r in rows if r["target_pool"] == "core"]
+    bp_rows = [r for r in rows if r["target_pool"] == "blueprint"]
+    core_hit5 = sum(1 for r in core_rows if r["rank"] is not None)
+    bp_hit5 = sum(1 for r in bp_rows if r["rank"] is not None)
 
-    # 蓝图占位率（P0-B 度量）：121 张外部蓝图占全库 ~26%，**只在没人问它们时**
-    # 占坑才是浪费。故度量口径 = “目标卡不是蓝图”的那些查询里，蓝图占了多少槽位。
+    # 蓝图占位率（P0-B 度量）：常规查询里蓝图应为 0%（不抢位）。
     bp_slots = bp_total = 0
-    for r in rows:
-        if r["target_pool"] == "blueprint" or not r["pools"]:
+    for r in core_rows:
+        if not r["pools"]:
             continue
         bp_slots += r["pools"].count("blueprint")
         bp_total += len(r["pools"])
@@ -362,6 +378,8 @@ def run(root: Path, mode: str, top_k: int, n: int = 2) -> dict:
         "total": total,
         "recall_at_k": hit5 / total if total else 0.0,
         "recall_at_1": hit1 / total if total else 0.0,
+        "core_recall_at_k": core_hit5 / len(core_rows) if core_rows else 0.0,
+        "blueprint_recall_at_k": bp_hit5 / len(bp_rows) if bp_rows else 0.0,
         "top_k": top_k,
         "blueprint_share": bp_slots / bp_total if bp_total else 0.0,
         "rows": rows,

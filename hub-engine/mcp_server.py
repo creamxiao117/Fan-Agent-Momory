@@ -85,6 +85,9 @@ GET_SCHEMA = {
             "description": "仅反馈实际使用结果，写审计日志，不返回正文",
         },
         "rel_path": {"type": "string"},
+        "compress_level": {"type": "integer"},
+        **_USAGE_FIELDS,
+        "context_percent": {"type": "number", "minimum": 0, "maximum": 100},
         "platform": {"type": "string"},
     },
 }
@@ -197,10 +200,23 @@ def _client_kind(explicit: str | None = None) -> str:
     """识别调用方客户端（best-effort；识别不出就是 unknown）。"""
     if explicit:
         return explicit.strip().lower()
+    # 子代理/CLI 专属环境变量优先，避免从 Antigravity 终端启动其他 Agent 时被继承的 ANTIGRAVITY_* 抢占。
     if os.environ.get("PI_CODING_AGENT_DIR"):
         return "pi"
     if os.environ.get("WORKBUDDY_HOME") or os.environ.get("WORKBUDDY_SESSION_ID"):
         return "workbuddy"
+    if os.environ.get("HERMES_HOME"):
+        return "hermes"
+    if os.environ.get("CLAUDE_CODE") or os.environ.get("CLAUDE_PROJECT_DIR"):
+        return "claude"
+    if os.environ.get("CODEX_THREAD_ID"):
+        return "code"
+    if (
+        os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+        or os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
+        or os.environ.get("ANTIGRAVITY_GEMINI_DIR")
+    ):
+        return "agy"
     return "unknown"
 
 
@@ -208,7 +224,7 @@ def _client_kind(explicit: str | None = None) -> str:
 UI_CLIENTS_DEFAULT: tuple[str, ...] = ("workbuddy",)
 
 # 客户端名 → 中枢平台名（= `hub.config.yaml` 的 `platforms:` 键）。
-# 客户端名与平台名同源（pi/workbuddy/hermes/deepseek/mavis/code）⇒ 同名映射；
+# 客户端名与平台名同源（pi/workbuddy/hermes/deepseek/mavis/code/agy/claude）⇒ 同名映射；
 # 认不出的客户端保持 "unknown"（**不猜**）。
 _CLIENT_TO_PLATFORM: dict[str, str] = {
     "pi": "pi",
@@ -217,6 +233,10 @@ _CLIENT_TO_PLATFORM: dict[str, str] = {
     "deepseek": "deepseek",
     "mavis": "mavis",
     "code": "code",
+    "codex": "code",
+    "agy": "agy",
+    "antigravity": "agy",
+    "claude": "claude",
 }
 
 # 接受 `platform` 参数的工具（**其余工具不接受** ⇒ 不能无脑塞参数，否则 TypeError）。
@@ -333,12 +353,13 @@ def build_server(root: Path, client: str | None = None) -> Server:
         handler = HANDLERS.get(name)
         if handler is None:
             raise ValueError(f"未知工具: {name}")
-        if name in {"hub_search", "hub_bootstrap"}:
-            # 共享进程内其他平台不能继承启动方的 Codex 用量。
-            if arguments.get("platform", "unknown").casefold() not in {"unknown", "codex", "code", ""}:
-                arguments["auto_context"] = False
-            else:
+        if name in {"hub_search", "hub_bootstrap", "hub_get"}:
+            # 仅允许显式绑定自身来源的客户端开启 auto_context，阻断 unknown 误借 CODEX_THREAD_ID。
+            plat = str(arguments.get("platform") or "unknown").strip().casefold()
+            if plat in {"codex", "code", "agy", "antigravity"}:
                 arguments.setdefault("auto_context", True)
+            else:
+                arguments["auto_context"] = False
         res = handler(root, **_normalize(name, arguments))
         return CallToolResult(content=[TextContent(type="text", text=json.dumps(res, ensure_ascii=False))])
 

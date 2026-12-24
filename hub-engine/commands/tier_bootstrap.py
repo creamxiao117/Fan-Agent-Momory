@@ -76,7 +76,8 @@ def cmd_tier_bootstrap(args) -> int:
             platform=platform,
             planned_bytes=sum(Path(path).stat().st_size for path in getattr(args, "planned_file", [])),
             top_k=getattr(args, "top_k", 3) or 3,
-            auto_context=platform.casefold() in {"code", "codex"} and not getattr(args, "no_auto_context", False),
+            auto_context=platform.casefold() in {"code", "codex", "agy", "antigravity"}
+            and not getattr(args, "no_auto_context", False),
             resume_checkpoint=json.loads(Path(resume).read_text(encoding="utf-8")) if resume else None,
             used_tokens=getattr(args, "used_tokens", None),
             window_tokens=getattr(args, "window_tokens", None),

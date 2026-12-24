@@ -14,9 +14,15 @@
 import contextlib
 import re
 from collections import Counter
-from functools import lru_cache
 from pathlib import Path
 
+from common.authority import (
+    _HISTORY,  # noqa: F401  兼容旧 import
+    blueprint,
+    eligible,
+    isolated,  # noqa: F401  兼容旧 import
+    visible,
+)
 from common.authority import CARD_DIRS as _ACTIVE_DIRS
 from common.frontmatter import Card, try_read_card
 from common.vector import build_idf, cosine, tokenize, vector
@@ -351,7 +357,14 @@ def deterministic_retrieve(root: Path, query: str, mode: str = "word", tags: lis
 
 
 def _semantic_scored(
-    root: Path, query: str, top_k: int = 5, n: int = 2, mode: str = "char"
+    root: Path,
+    query: str,
+    top_k: int = 5,
+    n: int = 2,
+    mode: str = "char",
+    *,
+    allowed_types: set[str] | None = None,
+    research: bool = False,
 ) -> list[tuple[Card, float]]:
     """语义通道带分数召回：返回 [(card, sim)]，按相似度降序。
 
@@ -378,6 +391,12 @@ def _semantic_scored(
     )
     scored = []
     for c in idx.cards:
+        if not eligible(c.status, c.path.parent.name, c.extra, research, c.path.stem, c.type):
+            continue
+        if allowed_types is not None:
+            eff_kind = "blueprint" if blueprint(c.path.parent.name, c.path.stem, c.type) else c.type
+            if eff_kind not in allowed_types:
+                continue
         cv = idx.counts(c, mode, n)
         if idf:
             # 缓存的是未加权计数，这里按语料 IDF 统一加权后再比余弦
@@ -430,7 +449,14 @@ def _norm_card_path(p: object, root: Path) -> str:
         return str(pp).replace("\\", "/").lower()
 
 
-def semantic_vector_retrieve(root: Path, query: str, top_k: int = 5) -> list[tuple[Card, float]]:
+def semantic_vector_retrieve(
+    root: Path,
+    query: str,
+    top_k: int = 5,
+    *,
+    allowed_types: set[str] | None = None,
+    research: bool = False,
+) -> list[tuple[Card, float]]:
     """向量通道（第二层）：embed(query) 与库内每卡向量点积(余弦) 召回 top_k [(card, score)]。
 
     仅做读库，不触发 build（建库由独立 build 流程负责）。
@@ -444,7 +470,13 @@ def semantic_vector_retrieve(root: Path, query: str, top_k: int = 5) -> list[tup
 
     path_to_card = {_norm_card_path(c.path, root): c for c in _index(root).cards}
     out = []
-    for p, s in semsearch.vector_scores(root, qv, top_k=top_k):
+    for p, s in semsearch.vector_scores(
+        root,
+        qv,
+        top_k=top_k,
+        allowed_types=allowed_types,
+        exclude_blueprints=not research,
+    ):
         c = path_to_card.get(_norm_card_path(p, root))
         if c is not None:
             out.append((c, s))
@@ -562,48 +594,215 @@ def _with_vector_champion(fused: list[tuple[Card, float]], vec_scored, top_k: in
     return [*out, *extra][:top_k]
 
 
-def _fused_semantic(root: Path, query: str, top_k: int = 5, n: int = 2, mode: str = "char") -> list[tuple[Card, float]]:
-    """词袋 + 向量双路 RRF 融合，带通道退化自修复（方案 A，2026-08-31）。
-
-    当某通道严重退化（返回数 < pool 的 10%）时直接返回另一通道结果，
-    避免"双通道都命中"的少数卡用两个 rank 分相加反超"只有好通道命中"的真实目标
-    （典型场景：英文改写查询 -> 词袋 n-gram 余弦几乎全 0 -> 只返回 1-2 张卡）。
-
-    向量后端未装/未建库 -> 该通道返回空 -> 融合等价单通道，行为与现状一致（0 回归）。
-    """
+def _fused_semantic_pair(
+    root: Path,
+    query: str,
+    top_k: int = 5,
+    n: int = 2,
+    mode: str = "char",
+    *,
+    allowed_types: set[str] | None = None,
+    research: bool = False,
+) -> tuple[list[tuple[Card, float]], list[tuple[Card, float]], list[tuple[Card, float]]]:
+    """返回 (融合结果, 原始向量通道结果, 原始词袋通道结果)。"""
     pool = max(top_k * 2, _VEC_POOL)
-    word_scored = _semantic_scored(root, query, top_k=pool, n=n, mode=mode)
-    vec_scored = semantic_vector_retrieve(root, query, top_k=pool)
+    word_scored = _semantic_scored(
+        root,
+        query,
+        top_k=pool,
+        n=n,
+        mode=mode,
+        allowed_types=allowed_types,
+        research=research,
+    )
+    vec_scored = semantic_vector_retrieve(
+        root,
+        query,
+        top_k=pool,
+        allowed_types=allowed_types,
+        research=research,
+    )
 
-    # 退化阈值：返回卡数低于 pool 的 10% 视为该通道失效
-    floor = max(pool // 10, 2)
-    w_deg = len(word_scored) < floor
+    # 退化阈值：不得随 cand_limit=30 放大而误杀“精确但结果少”的技术查询（如 PySide6 QApplication）。
+    # 若词袋仅命中 1–5 张但榜首余弦高（>=0.35），属强特异性命中而非通道退化。
+    floor = min(max(pool // 10, 2), 2)
+    w_deg = len(word_scored) < floor and not (word_scored and word_scored[0][1] >= 0.35)
     v_deg = len(vec_scored) < floor
 
     if w_deg and v_deg:
-        # 双通道都严重退化（极罕见），兜底返回两者合并去重取 top_k
         merged = sorted(
             {id(c): (c, s) for c, s in [*word_scored, *vec_scored]}.values(),
             key=lambda x: x[1],
             reverse=True,
         )
-        return merged[:top_k]
+        return merged[:top_k], vec_scored, word_scored
     if w_deg:
-        return vec_scored[:top_k]
+        return vec_scored[:top_k], vec_scored, word_scored
     if v_deg:
-        return word_scored[:top_k]
-    return _with_vector_champion(_rrf_fuse(word_scored, vec_scored, top_k), vec_scored, top_k)
+        return word_scored[:top_k], vec_scored, word_scored
+    return _with_vector_champion(_rrf_fuse(word_scored, vec_scored, top_k), vec_scored, top_k), vec_scored, word_scored
+
+
+def _fused_semantic(
+    root: Path,
+    query: str,
+    top_k: int = 5,
+    n: int = 2,
+    mode: str = "char",
+    *,
+    allowed_types: set[str] | None = None,
+    research: bool = False,
+) -> list[tuple[Card, float]]:
+    """词袋 + 向量双路 RRF 融合，带通道退化自修复（方案 A，2026-08-31）。"""
+    fused, _vec, _word = _fused_semantic_pair(
+        root,
+        query,
+        top_k=top_k,
+        n=n,
+        mode=mode,
+        allowed_types=allowed_types,
+        research=research,
+    )
+    return fused
+
+
+_GENERIC_NOISE_TERMS = frozenset(
+    {
+        "api",
+        "app",
+        "blueprint",
+        "build",
+        "check",
+        "code",
+        "config",
+        "data",
+        "debug",
+        "demo",
+        "error",
+        "errors",
+        "example",
+        "file",
+        "files",
+        "find",
+        "fix",
+        "help",
+        "info",
+        "init",
+        "issue",
+        "line",
+        "log",
+        "main",
+        "make",
+        "problem",
+        "project",
+        "run",
+        "sample",
+        "show",
+        "src",
+        "test",
+        "tests",
+        "tool",
+        "unknown",
+        "work",
+    }
+)
+
+
+def _card_tokens(card: Card, body: str) -> set[str]:
+    fields = " ".join([card.path.stem, *card.tags, body]).casefold()
+    return set(re.findall(r"[a-z0-9_]+", fields))
 
 
 def _covers_terms(card, body, query, terms):
-    """英文诊断串至少覆盖三分之二的标识符，避免仅凭语言与通用工具命中。"""
+    """严格匹配辅助（保留用于蓝图预研等需精确主题命中的路径）。"""
     if query in {card.type, card.path.stem.casefold()} or query in {
         str(t).casefold() for t in card.extra.get("route_terms") or []
     }:
         return True
-    fields = " ".join([card.path.stem, *card.tags, body]).casefold()
-    tokens = set(re.findall(r"[a-z0-9_]+", fields))
+    tokens = _card_tokens(card, body)
     return 3 * len(tokens & terms) >= 2 * len(terms)
+
+
+def _analyze_term_coverage(
+    query: str,
+    candidates: list[tuple[Card, float | None]],
+    *,
+    terms: set[str],
+    codes: set[str],
+    plans_only: bool,
+    project: str,
+    top_k: int,
+) -> tuple[str, list[str], list[tuple[Card, float | None]]]:
+    """Option B 分级兜底：返回 (match_scope, unmatched_terms, filtered_candidates)。
+
+    - exact：全词覆盖或纯中文查询命中
+    - project_or_domain：项目匹配或命中 >=2 个非噪声词且覆盖率 >=50%
+    - generic_fallback：至少命中 1 个非噪声技术词（透明标注 unmatched_terms，上限 min(top_k, 3)）
+    - none：无有效信号（严格弃权）
+    """
+    if not candidates:
+        unmatched = sorted((terms | codes) if (terms or codes) else set())
+        return "none", unmatched, []
+
+    non_noise_terms = {t for t in terms if t not in _GENERIC_NOISE_TERMS and t not in codes}
+    is_ascii_q = query.isascii()
+
+    # 纯中文或无 ASCII 技术词的查询：保留语义/确定性排序
+    if not terms and not codes:
+        return "exact", [], candidates[:top_k]
+
+    # 蓝图预研模式保持严格主题覆盖，避免无关蓝图混入
+    if plans_only:
+        strict_hits = [pair for pair in candidates if _covers_terms(pair[0], pair[0].body, query, terms)]
+        if not strict_hits:
+            return "none", sorted(terms | codes), []
+        return "exact", [], strict_hits[:top_k]
+
+    # 逐卡统计基于可见正文的标识符命中（绝不从已隔离段落匹配）
+    analyzed: list[tuple[int, int, int, int, set[str], tuple[Card, float | None]]] = []
+    for idx, pair in enumerate(candidates):
+        card, _score = pair
+        tokens = _card_tokens(card, card.body)
+        is_exact_card = query in {card.type, card.path.stem.casefold()} or query in {
+            str(t).casefold() for t in card.extra.get("route_terms") or []
+        }
+        hit_all = terms if is_exact_card else (tokens & terms)
+        hit_nn = non_noise_terms if is_exact_card else (tokens & non_noise_terms)
+        proj_match = int(
+            bool(project) and str(card.extra.get("project") or "").strip().casefold() == project.casefold()
+        )
+        analyzed.append((len(hit_nn), len(hit_all), proj_match, -idx, hit_all, pair))
+
+    # 全词覆盖（且无未命中错误码）→ exact
+    if not codes:
+        exact_rows = [row for row in analyzed if (terms and row[1] == len(terms))]
+        if exact_rows:
+            exact_rows.sort(key=lambda r: (r[2], r[3]), reverse=True)
+            return "exact", [], [r[5] for r in exact_rows[:top_k]]
+
+    # 命中 >= 1 个非噪声技术词的候选
+    nn_rows = [row for row in analyzed if row[0] > 0]
+    if nn_rows:
+        nn_rows.sort(key=lambda r: (r[0], r[1], r[2], r[3]), reverse=True)
+        chosen_rows = nn_rows
+        best_nn = nn_rows[0][0]
+        best_proj = max(r[2] for r in nn_rows)
+        covered_terms: set[str] = set()
+        for r in chosen_rows[:top_k]:
+            covered_terms |= r[4]
+        unmatched = sorted((terms - covered_terms) | codes)
+        coverage_ratio = (best_nn / len(non_noise_terms)) if non_noise_terms else 0.0
+        if not codes and (best_proj or (best_nn >= 2 and coverage_ratio >= 0.5)):
+            return "project_or_domain", unmatched, [r[5] for r in chosen_rows[:top_k]]
+        return "generic_fallback", unmatched, [r[5] for r in chosen_rows[: min(top_k, 3)]]
+
+    # 没有任何卡片命中非噪声技术词：
+    # - 纯 ASCII 查询或含错误码但无任何技术词命中 → 严格弃权
+    if is_ascii_q or not non_noise_terms:
+        return "none", sorted(terms | codes), []
+
+    # - 混合中文查询且语义通道已有中文召回 → 透明返回通用兜底并标明未命中 ASCII 词
+    return "generic_fallback", sorted(terms | codes), candidates[: min(top_k, 3)]
 
 
 def _research_match(card, query, terms):
@@ -621,7 +820,14 @@ def _direct_matches(pool, select, query, codes, terms, plans_only):
     from tools.task_tier import error_codes
 
     if codes:
-        return select((c, None) for c in pool if codes <= error_codes(c.path.stem + " " + _card_text(c)))
+        exact_codes = select((c, None) for c in pool if codes <= error_codes(c.path.stem + " " + _card_text(c)))
+        if exact_codes:
+            return exact_codes
+        # 若除了错误码外无其他非噪声技术词（如纯查 "NETSDK1004"），保持严格弃权
+        other_nn = {t for t in terms if t not in _GENERIC_NOISE_TERMS and t not in codes}
+        if not other_nn:
+            return []
+        return None
     exact = select((c, None) for c in pool if c.path.stem.casefold() == query)
     if exact:
         return exact
@@ -637,6 +843,162 @@ def _direct_matches(pool, select, query, codes, terms, plans_only):
         )
         or None
     )
+
+
+def _apply_vec_champion_filter(
+    filtered: list[tuple[Card, float | None]],
+    raw_vec_scored: list[tuple[Card, float]],
+    candidates: list[tuple[Card, float | None]],
+    select,
+    *,
+    scope: str,
+    terms: set[str],
+    codes: set[str],
+    plans_only: bool,
+    top_k: int,
+) -> list[tuple[Card, float | None]]:
+    """在最终 top_k 截断处执行向量榜首保底，且仅补入符合当前范围契约的卡。"""
+    if not raw_vec_scored or scope == "none" or plans_only:
+        return filtered
+    allowed_paths = {c.path for c, _ in candidates}
+    eligible_vec = [(c, s) for c, s in select(raw_vec_scored, limit=_CHAMPION_KEEP * 2) if c.path in allowed_paths]
+    if scope == "exact" and not terms and not codes:
+        return _with_vector_champion(filtered, eligible_vec, top_k)
+    if scope in {"exact", "project_or_domain"} and terms:
+        non_noise = terms - _GENERIC_NOISE_TERMS
+        matched_vec = [
+            (c, s)
+            for c, s in eligible_vec
+            if (terms <= _card_tokens(c, c.body) if scope == "exact" else bool(_card_tokens(c, c.body) & non_noise))
+        ]
+        return _with_vector_champion(filtered, matched_vec, top_k)
+    return filtered
+
+
+def _select_cards_for_scope(
+    scored,
+    *,
+    limit: int,
+    allowed_types: set[str] | None,
+    project: str,
+    research: bool,
+):
+    from dataclasses import replace
+
+    selected = []
+    seen = set()
+
+    def project_name(card):
+        return str(card.extra.get("project") or "").strip().casefold()
+
+    if project:
+        scored = sorted(scored, key=lambda pair: project_name(pair[0]) != project.casefold())
+    references = 0
+    for card, score in scored:
+        if project and project_name(card) not in {"", project.casefold()}:
+            continue
+        plan = blueprint(card.path.parent.name, card.path.stem, card.type)
+        kind = "blueprint" if plan else card.type
+        if (
+            (allowed_types is not None and kind not in allowed_types)
+            or not eligible(card.status, card.path.parent.name, card.extra, research, card.path.stem, card.type)
+            or card.path in seen
+        ):
+            continue
+        body = visible(card.body)
+        if not body.strip() and card.body.strip():
+            continue
+        if plan:
+            if references >= 2:
+                continue
+            references += 1
+            body = "仅供预研，禁止直接执行。" + card.path.stem[:80]
+        seen.add(card.path)
+        selected.append((replace(card, body=body), score))
+        if len(selected) >= limit:
+            break
+    return selected
+
+
+def retrieve_with_scope(
+    root: Path,
+    query: str,
+    top_k: int = 5,
+    n: int = 2,
+    mode: str = "word",
+    tags: list[str] | None = None,
+    *,
+    allowed_types: set[str] | None = None,
+    project: str = "",
+    research: bool = False,
+) -> tuple[str, list[tuple[Card, float | None]], dict]:
+    """混合检索入口（Option B 分级兜底）：返回 (channel, [(card, score|None)], scope_meta)。
+
+    scope_meta = {"match_scope": "exact"|"project_or_domain"|"generic_fallback"|"none", "unmatched_terms": [...]}
+    """
+    from tools.task_tier import error_codes
+
+    if not query.strip() or top_k <= 0:
+        return "empty", [], {"match_scope": "none", "unmatched_terms": []}
+
+    q = query.strip().casefold()
+    codes = error_codes(query)
+    terms = set(re.findall(r"(?<![a-z0-9_])[a-z_][a-z0-9_]{2,}", q)) - _EN_STOP - {"blueprint"}
+    plans_only = research and allowed_types == {"blueprint"}
+
+    def select(scored, *, limit: int | None = None):
+        return _select_cards_for_scope(
+            scored,
+            limit=top_k if limit is None else limit,
+            allowed_types=allowed_types,
+            project=project,
+            research=research,
+        )
+
+    pool = _filter_cards_by_tags(_index(root).cards, tags)
+    direct = _direct_matches(pool, select, q, codes, terms, plans_only)
+    if direct is not None:
+        return (
+            ("deterministic", direct, {"match_scope": "exact", "unmatched_terms": []})
+            if direct
+            else ("deterministic", [], {"match_scope": "none", "unmatched_terms": sorted(codes or terms)})
+        )
+
+    hits = deterministic_retrieve(root, query, mode, tags=tags)
+    chosen = select((c, None) for c in hits)
+    if chosen and _det_is_decisive(query, [c for c, _ in chosen]):
+        scope, unmatched, filtered = _analyze_term_coverage(
+            q, chosen, terms=terms, codes=codes, plans_only=plans_only, project=project, top_k=top_k
+        )
+        return "deterministic", filtered, {"match_scope": scope, "unmatched_terms": unmatched}
+
+    cand_limit = max(top_k, 30)
+    scored, raw_vec_scored, raw_word_scored = _fused_semantic_pair(
+        root, query, cand_limit, n, mode, allowed_types=allowed_types, research=research
+    )
+    # 词袋榜首（纯 ASCII 精确符号/类库名）可能被 1.5x 向量噪声在 RRF 截断前挤出前 30；
+    # 仅在含 ASCII 术语时将词袋前排合并进候选池供术语分级匹配（不影响纯中文 RRF 排序）。
+    if terms and raw_word_scored:
+        seen_paths = {c.path for c, _ in scored}
+        merged_scored = list(scored) + [(c, s) for c, s in raw_word_scored[:10] if c.path not in seen_paths]
+        candidates = select(merged_scored, limit=cand_limit + 10) or select(((c, None) for c in hits), limit=cand_limit)
+    else:
+        candidates = select(scored, limit=cand_limit) or select(((c, None) for c in hits), limit=cand_limit)
+    scope, unmatched, filtered = _analyze_term_coverage(
+        q, candidates, terms=terms, codes=codes, plans_only=plans_only, project=project, top_k=top_k
+    )
+    filtered = _apply_vec_champion_filter(
+        filtered,
+        raw_vec_scored,
+        candidates,
+        select,
+        scope=scope,
+        terms=terms,
+        codes=codes,
+        plans_only=plans_only,
+        top_k=top_k,
+    )
+    return "semantic", filtered, {"match_scope": scope, "unmatched_terms": unmatched}
 
 
 def retrieve_with_meta(
@@ -655,75 +1017,19 @@ def retrieve_with_meta(
 
     channel: "empty"（空查询）| "deterministic"（确定性命中，score=None）| "semantic"
     tags: 可选「叠加标签」AND 路由过滤（次路由知识导航），透传给确定性通道
-
-    mode 默认由 `char` 改为 `word`（2026-09-24）：此前 MCP（`word`）与 CLI（`word`）
-    都是 word，而**函数默认是 char**，三处不一致。实测（20 条金标准 recall@5）：
-    word **100%** / char 90%（recall@1：80% / 75%）—— 旧的「char 更优」结论
-    （docstring 里的 2026-08-31 记录）是在短路 bug 存在时得出的，已被推翻。
-
-    D2 在 **58 条**上复测（2026-09-25）：word **98% / 78%**、char **100% / 69%**
-    —— word 仍赢在 @1（排序质量），char 赢在 @5 但更少把目标放在首位。
     """
-    from dataclasses import replace
-
-    from tools.task_tier import error_codes
-
-    if not query.strip() or top_k <= 0:
-        return "empty", []
-
-    q = query.strip().casefold()
-    codes = error_codes(query)
-    terms = set(re.findall(r"(?<![a-z0-9_])[a-z_][a-z0-9_]{2,}", q)) - {"the", "and", "for", "how", "with", "blueprint"}
-    plans_only = research and allowed_types == {"blueprint"}
-    strict = bool(terms and (q.isascii() or plans_only) and not codes)
-
-    def select(scored):
-        selected = []
-        seen = set()
-
-        def project_name(card):
-            return str(card.extra.get("project") or "").strip().casefold()
-
-        if project:
-            scored = sorted(scored, key=lambda pair: project_name(pair[0]) != project.casefold())
-        references = 0
-        for card, score in scored:
-            if project and project_name(card) not in {"", project.casefold()}:
-                continue
-            plan = blueprint(card.path.parent.name, card.path.stem, card.type)
-            kind = "blueprint" if plan else card.type
-            if (
-                (allowed_types is not None and kind not in allowed_types)
-                or not eligible(card.status, card.path.parent.name, card.extra, research, card.path.stem, card.type)
-                or card.path in seen
-            ):
-                continue
-            body = visible(card.body)
-            if not body.strip() and card.body.strip():
-                continue
-            if strict and not _covers_terms(card, body, q, terms):
-                continue
-            if plan:
-                if references >= 2:
-                    continue
-                references += 1
-                body = "仅供预研，禁止直接执行。" + card.path.stem[:80]
-            seen.add(card.path)
-            selected.append((replace(card, body=body), score))
-            if len(selected) >= top_k:
-                break
-        return selected
-
-    pool = _filter_cards_by_tags(_index(root).cards, tags)
-    direct = _direct_matches(pool, select, q, codes, terms, plans_only)
-    if direct is not None:
-        return "deterministic", direct
-    hits = deterministic_retrieve(root, query, mode, tags=tags)
-    chosen = select((c, None) for c in hits)
-    if chosen and _det_is_decisive(query, [c for c, _ in chosen]):
-        return "deterministic", chosen
-    scored = _fused_semantic(root, query, max(top_k, 30), n, mode)
-    return "semantic", select(scored) or chosen
+    channel, scored, _scope_meta = retrieve_with_scope(
+        root,
+        query,
+        top_k=top_k,
+        n=n,
+        mode=mode,
+        tags=tags,
+        allowed_types=allowed_types,
+        project=project,
+        research=research,
+    )
+    return channel, scored
 
 
 def retrieve(
@@ -744,76 +1050,3 @@ def retrieve(
     """
     _, scored = retrieve_with_meta(root, query, top_k, n, mode, tags=tags)
     return [c for c, _ in scored]
-
-
-_HISTORY = re.compile(
-    r"历史失败|失败历史|失败方案|失败案例|错误示范|错误做法|反例|废弃方案|负面经验|"
-    r"failure_history|已废弃|已退役|历史口径|旧方案|反面示例|失败尝试|修订记录|"
-    r"失败路径(?=$|[\s：:])|失败记录|错误示例|无效方案|反模式|禁止照抄|"
-    r"negative experience|failed approach|bad example|anti-pattern|失败做法|失败步骤|错误方案|failed attempt|what failed",
-    re.I,
-)
-
-
-def blueprint(zone, stem, kind=""):
-    return zone == "blueprints" or kind == "blueprint" or stem.casefold().endswith("-blueprint")
-
-
-def isolated(meta):
-    def value(key):
-        return str(meta.get(key, "")).strip().casefold()
-
-    return (
-        value("executable") in {"false", "no", "0"}
-        or value("default_injection") in {"false", "no", "0"}
-        or value("exposure") == "diagnostic_only"
-        or any(
-            value(k) in {"negative", "failed", "failure", "rejected", "unsuccessful", "失败", "负面"}
-            for k in ("outcome", "polarity", "result", "verdict")
-        )
-    )
-
-
-def eligible(status, zone, meta, research=False, stem="", kind=""):
-    if isolated(meta):
-        return False
-    if blueprint(zone, stem, kind or meta.get("type")):
-        return research and status in {"active", "reference"}
-    return status == "active"
-
-
-@lru_cache(maxsize=2048)
-def visible(text: str) -> str:
-    """删除划掉的文本和标明的失败分节，避免仅截掉标题、遗留操作步骤。"""
-    # 整行隔离，避免“~~禁止~~写入”在去掉删除线后变成肯定指令。
-    # 删除线包裹整个失败标题时仍需拦住后续步骤。
-    text = re.sub(
-        r"(?m)^([ #>*-]*)~~([^~\n]+)~~[ \t]*$", lambda m: m[1] + "失败方案" if _HISTORY.search(m[2]) else m[0], text
-    )
-    text = re.sub(r"(?m)^[^\n]*?(?<!~)~~(?!~)[\s\S]*?(?:(?<!~)~~(?!~)|\Z)[^\n]*", "", text)
-    keep = []
-    blocked = 0
-    fence = ""
-    for line in text.splitlines(keepends=True):
-        stripped = line.lstrip()
-        if fence:
-            if stripped.startswith(fence):
-                fence = ""
-        elif stripped.startswith(("\x60\x60\x60", "~~~")):
-            fence = stripped[:3]
-        elif m := re.match(r"^(#{1,6})\s+", stripped):
-            level = len(m[1])
-            if blocked and level > blocked:
-                continue
-            # 标题说明含反例不代表整张卡都是反例，具体失败分节仍独立拦截。
-            heading = re.sub(r"[（(]含[^（）()\n]*反例[）)]", "", line)
-            blocked = level if _HISTORY.search(heading) else 0
-        elif _HISTORY.search(line):
-            if re.match(r"^(?:[-+*>_ \t]|\d+[.)])*" + rf"(?:{_HISTORY.pattern})", stripped, re.I) or stripped.rstrip(
-                "*_ \t\r\n"
-            ).endswith((":", "：")):
-                blocked = blocked or 6
-            continue
-        if not blocked:
-            keep.append(line)
-    return "".join(keep)

@@ -18,7 +18,7 @@ from tools.mcp_policy import (
     assert_candidate_type,
     resolve_slug,
 )
-from tools.retrieve import blueprint, eligible, isolated, retrieve_with_meta, visible
+from tools.retrieve import blueprint, eligible, isolated, retrieve_with_scope, visible
 from tools.safe_patch_handler import (
     hub_safe_patch,  # noqa: F401  转发供 H.hub_safe_patch
 )
@@ -125,7 +125,9 @@ def hub_search(
     auto_context: bool = False,
 ) -> dict:
     top_k = max(1, min(20, int(top_k)))
-    usage = context_plan(context_percent, used_tokens, window_tokens, planned_tokens, auto_context, planned_bytes)
+    usage = context_plan(
+        context_percent, used_tokens, window_tokens, planned_tokens, auto_context, planned_bytes, platform=platform
+    )
     top_k, stage = budget(top_k, usage["projected_percent"])
     if not top_k:
         return {
@@ -136,9 +138,11 @@ def hub_search(
             "budget": stage,
             "usage": usage,
             "channel": "empty",
+            "match_scope": "none",
+            "unmatched_terms": [],
         }
     allow = set(types) if types else None
-    channel, scored = retrieve_with_meta(
+    channel, scored, scope_meta = retrieve_with_scope(
         root,
         query,
         top_k=top_k,
@@ -164,6 +168,7 @@ def hub_search(
             "channel": channel,
             "top_k": top_k,
             "mode": mode,
+            "match_scope": scope_meta["match_scope"],
             "hit_paths": [h["rel_path"] for h in hits],
             "hit_count": len(hits),
         },
@@ -178,6 +183,8 @@ def hub_search(
         "usage": usage,
         "query": query,
         "channel": channel,
+        "match_scope": scope_meta["match_scope"],
+        "unmatched_terms": scope_meta["unmatched_terms"],
         "hits": hits,
         "audit_id": aid,
     }
@@ -461,7 +468,20 @@ def record_reuse(root: Path, rel_paths: list[str], platform: str = "unknown") ->
     return {"counted": counted, "dup_skipped": dup, "archived_skipped": arc}
 
 
-def hub_get(root: Path, id_: str = "", rel_path: str = "", platform: str = "unknown", feedback: str = "") -> dict:
+def hub_get(
+    root: Path,
+    id_: str = "",
+    rel_path: str = "",
+    platform: str = "unknown",
+    feedback: str = "",
+    context_percent: float | None = None,
+    used_tokens: int | None = None,
+    window_tokens: int | None = None,
+    planned_tokens: int = 0,
+    planned_bytes: int = 0,
+    auto_context: bool = False,
+    compress_level: int = 0,
+) -> dict:
     target = rel_path or id_
     if not target:
         return {
@@ -495,12 +515,27 @@ def hub_get(root: Path, id_: str = "", rel_path: str = "", platform: str = "unkn
             },
         )
         return {"ok": True, "audit_id": aid, "feedback": feedback}
+    usage = context_plan(
+        context_percent, used_tokens, window_tokens, planned_tokens, auto_context, planned_bytes, platform=platform
+    )
+    allowed_n, stage = budget(1, usage["projected_percent"])
+    if not allowed_n or stage == "pause":
+        return {
+            "ok": True,
+            "skipped": True,
+            "budget": stage,
+            "usage": usage,
+            "card": None,
+            "message": "上下文超过 65%，暂停读取完整正文，请先压缩上下文",
+        }
     body = visible(card.body)
     if not eligible(card.status, p.parent.name, card.extra, True, p.stem, card.type) or (
         card.body.strip() and not body.strip()
     ):
         return {"ok": False, "error": "isolated", "executable": False, "message": "隔离记录，禁止作为执行方案"}
-    hit = _hit(replace(card, body=body), "get", None, root, include_body=True)
+    base_level = int(compress_level or 0)
+    eff_compress = max(base_level, 4) if stage == "deep" else max(base_level, 2) if stage == "light" else base_level
+    hit = _hit(replace(card, body=body), "get", None, root, include_body=True, compress_level=eff_compress)
     hit.setdefault("view", "filtered_reference")
     aid = audit_id()
     append_query_log(
@@ -515,7 +550,7 @@ def hub_get(root: Path, id_: str = "", rel_path: str = "", platform: str = "unkn
             "hit_count": 1,
         },
     )
-    return {"ok": True, "card": hit, "audit_id": aid}
+    return {"ok": True, "budget": stage, "usage": usage, "card": hit, "audit_id": aid}
 
 
 def _feedback_summary(root, refs):
@@ -698,7 +733,9 @@ def hub_bootstrap(
     tier = resolve_kind(requested)
     kinds = scope_for(requested)
     top_k = max(1, min(10, int(top_k)))
-    usage = context_plan(context_percent, used_tokens, window_tokens, planned_tokens, auto_context, planned_bytes)
+    usage = context_plan(
+        context_percent, used_tokens, window_tokens, planned_tokens, auto_context, planned_bytes, platform=platform
+    )
     top_k, stage = budget(top_k, usage["projected_percent"])
     details = {"budget": stage, "usage": usage}
     if resume_checkpoint is not None:
@@ -714,6 +751,8 @@ def hub_bootstrap(
             **details,
             "task_tier": "light",
             "task_kind": resolved_kind,
+            "match_scope": "none",
+            "unmatched_terms": [],
             "skipped": True,
             "reason": "light 型不检索（无取数范围）",
             "blocks": [],
@@ -727,6 +766,8 @@ def hub_bootstrap(
             "ok": True,
             "skipped": True,
             **details,
+            "match_scope": "none",
+            "unmatched_terms": [],
             "blocks": [],
             "markdown": "",
             "hit_count": 0,
@@ -734,7 +775,7 @@ def hub_bootstrap(
             "task_kind": resolved_kind,
         }
     include_body = include_body and stage not in ("light", "deep")
-    channel, scored = retrieve_with_meta(
+    channel, scored, scope_meta = retrieve_with_scope(
         root,
         context,
         top_k=top_k,
@@ -766,31 +807,7 @@ def hub_bootstrap(
         )
     blocks = [b for b in blocks if b["hits"]]  # 空类别不出现在引导块
     snapshot = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    lines = [f"## 中枢命中（本任务快照 @{snapshot}）"]
-    # 按 **grade** 分层渲染（而不是按子区分组）：agent 需要的顺序是
-    # "先别违反铁律 → 再参考已验证方案 → 最后看别人踩过的坑"，不是"先看 rules/ 再看 experience/"。
-    flat = [h for b in blocks for h in b["hits"]]
-    refs = [h for h in flat if h.get("view") == "research_only"]
-    for title, grades in GRADE_SECTIONS:
-        picked = [h for h in flat if h not in refs and (h.get("grade") or "") in grades]
-        if not picked:
-            continue
-        lines.append(title)
-        for h in picked:
-            tag = f"[{h['grade']}] " if h.get("grade") else ""
-            # evidence 标记：**与 grade 正交的一维**，让「已验证的教训」在注入里一眼可辨
-            # （否则 grade=task 的卡与随手记无异，白验证了）
-            etag = f"[{h['evidence']}] " if h.get("evidence") else ""
-            lines.append(f"- {tag}{etag}{h['rel_path']} — {h['excerpt']}")
-    if refs and len(lines) > 1:
-        lines.append("### 仅供预研，禁止直接执行")
-        lines.extend(f"- {h['rel_path']}" for h in refs)
-    if len(lines) == 1:  # 全部 hit 都没有 grade（存量卡未标注）→ 退回平铺，不静默丢内容
-        for b in blocks:
-            lines.append(f"### {b['kind']}")
-            for h in b["hits"]:
-                lines.append(f"- {h['rel_path']} — {h['excerpt']}")
-    markdown = "\n".join(lines)
+    markdown = _render_bootstrap_markdown(blocks, snapshot, scope_meta)
     aid = audit_id()
     append_query_log(
         root,
@@ -801,6 +818,7 @@ def hub_bootstrap(
             "ok": True,
             "task_tier": tier,
             "task_kind": resolved_kind,
+            "match_scope": scope_meta["match_scope"],
             "types": list(kinds),
             "category_hits": {b["kind"]: len(b["hits"]) for b in blocks},
         },
@@ -809,6 +827,8 @@ def hub_bootstrap(
         "ok": True,
         **details,
         "scope": list(kinds),
+        "match_scope": scope_meta["match_scope"],
+        "unmatched_terms": scope_meta["unmatched_terms"],
         "verification": "autodebug"
         if (
             "experience" in kinds
@@ -828,6 +848,37 @@ def hub_bootstrap(
         "markdown": markdown,
         "audit_id": aid,
     }
+
+
+def _render_bootstrap_markdown(blocks: list[dict], snapshot: str, scope_meta: dict) -> str:
+    """按 grade 分层渲染 bootstrap Markdown；预研蓝图始终置于警示标题下。"""
+    lines = [f"## 中枢命中（本任务快照 @{snapshot}）"]
+    if scope_meta["match_scope"] == "generic_fallback" and scope_meta["unmatched_terms"]:
+        lines.append(f"> 注：未命中词（{', '.join(scope_meta['unmatched_terms'])}），以下为通用兜底参考。")
+    header_len = len(lines)
+    flat = [h for b in blocks for h in b["hits"]]
+    refs = [h for h in flat if h.get("view") == "research_only"]
+    for title, grades in GRADE_SECTIONS:
+        picked = [h for h in flat if h not in refs and (h.get("grade") or "") in grades]
+        if not picked:
+            continue
+        lines.append(title)
+        for h in picked:
+            tag = f"[{h['grade']}] " if h.get("grade") else ""
+            etag = f"[{h['evidence']}] " if h.get("evidence") else ""
+            lines.append(f"- {tag}{etag}{h['rel_path']} — {h['excerpt']}")
+    if len(lines) == header_len:
+        for b in blocks:
+            non_refs = [h for h in b["hits"] if h not in refs]
+            if not non_refs:
+                continue
+            lines.append(f"### {b['kind']}")
+            for h in non_refs:
+                lines.append(f"- {h['rel_path']} — {h['excerpt']}")
+    if refs:
+        lines.append("### 仅供预研，禁止直接执行")
+        lines.extend(f"- {h['rel_path']}" for h in refs)
+    return "\n".join(lines)
 
 
 def _slugify(title: str) -> str:

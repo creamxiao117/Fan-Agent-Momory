@@ -224,8 +224,99 @@ def current_usage():
     return None
 
 
+def agy_plugin_usage() -> dict | None:
+    """从已安装的 Antigravity usage-monitor 插件公开快照只读上下文百分比（绝不爬内部数据库）。"""
+    import json
+    import os
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    snap_name = "cli-status-snapshot" + ".json"
+    candidates: list[Path] = []
+    override_dir = os.environ.get("USAGE_MONITOR_DATA_DIR", "").strip()
+    if override_dir:
+        candidates.append(Path(override_dir) / snap_name)
+    gemini_base = Path(os.environ.get("ANTIGRAVITY_GEMINI_DIR") or (Path.home() / ".gemini"))
+    candidates.append(gemini_base / "antigravity" / "sidecar_data" / "usage-monitor" / "panel" / "data" / snap_name)
+    candidates.append(gemini_base / "antigravity-cli" / "sidecar_data" / "usage-monitor" / "panel" / "data" / snap_name)
+
+    best_payload: dict | None = None
+    best_ts = -1.0
+    for path in candidates:
+        try:
+            if not path.is_file():
+                continue
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        updated = raw.get("updatedAtMs")
+        if isinstance(updated, bool) or not isinstance(updated, (int, float)) or updated <= 0:
+            continue
+        if float(updated) > best_ts:
+            best_ts = float(updated)
+            best_payload = raw
+
+    if best_payload is None:
+        return None
+    now_ms = datetime.now(timezone.utc).timestamp() * 1000.0
+    age_sec = (now_ms - best_ts) / 1000.0
+    if not 0 <= age_sec <= 600:
+        return None
+
+    active = best_payload.get("activeConversation")
+    if not isinstance(active, dict):
+        return None
+    ac_id = str(active.get("cascadeId") or "").strip()
+    conv_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+    if conv_id:
+        if ac_id.casefold() != conv_id.casefold():
+            return None
+    else:
+        running = best_payload.get("runningCount", 0)
+        if isinstance(running, bool) or not isinstance(running, (int, float)) or running > 1 or age_sec > 120:
+            return None
+
+    used_pct = active.get("usedPct")
+    if isinstance(used_pct, bool) or not isinstance(used_pct, (int, float)) or not 0 <= float(used_pct) <= 100:
+        return None
+    return {
+        "source": "agy_usage_monitor_plugin",
+        "current_percent": float(used_pct),
+        "cascade_id": ac_id,
+        "sampled_at": datetime.fromtimestamp(best_ts / 1000.0, timezone.utc).isoformat(),
+    }
+
+
+def _resolve_context_source(percent, used_tokens, window_tokens, auto_context: bool, platform: str | None) -> dict:
+    """解析上下文占用来源：显式输入优先，否则仅按平台白名单读取绑定来源。"""
+    if percent is not None:
+        if type(percent) not in (float, int) or not 0 <= percent <= 100 or used_tokens is not None:
+            raise ValueError("请提供 0–100 的百分比或实际用量，两者不能同时指定")
+        return {"source": "provided_percent", "window_tokens": window_tokens}
+    if used_tokens is not None or window_tokens is not None:
+        if type(used_tokens) is not int or used_tokens < 0 or window_tokens is None:
+            raise ValueError("used_tokens 和 window_tokens 必须成对提供")
+        return {"source": "provided_tokens", "used_tokens": used_tokens, "window_tokens": window_tokens}
+    if not auto_context:
+        return {"source": "unknown"}
+    plat = (platform or "").strip().casefold()
+    if plat in {"agy", "antigravity"}:
+        return agy_plugin_usage() or {"source": "unknown"}
+    if platform is None or plat in {"codex", "code"}:
+        return current_usage() or {"source": "unknown"}
+    return {"source": "unknown"}
+
+
 def context_plan(
-    percent=None, used_tokens=None, window_tokens=None, planned_tokens=0, auto_context=True, planned_bytes=0
+    percent=None,
+    used_tokens=None,
+    window_tokens=None,
+    planned_tokens=0,
+    auto_context=True,
+    planned_bytes=0,
+    platform: str | None = None,
 ):
     """调用方显式输入优先。预测占用只用于收紧预算，不冒充实测占用。"""
     if type(planned_tokens) is not int or planned_tokens < 0:
@@ -236,19 +327,14 @@ def context_plan(
     reserve = planned_tokens + planned_bytes
     if window_tokens is not None and (type(window_tokens) is not int or window_tokens <= 0):
         raise ValueError("window_tokens 必须为正整数")
-    if percent is not None:
-        if type(percent) not in (float, int) or not 0 <= percent <= 100 or used_tokens is not None:
-            raise ValueError("请提供 0–100 的百分比或实际用量，两者不能同时指定")
-        data = {"source": "provided_percent", "window_tokens": window_tokens}
-    elif used_tokens is not None or window_tokens is not None:
-        if type(used_tokens) is not int or used_tokens < 0 or window_tokens is None:
-            raise ValueError("used_tokens 和 window_tokens 必须成对提供")
-        data = {"source": "provided_tokens", "used_tokens": used_tokens, "window_tokens": window_tokens}
-    else:
-        data = (current_usage() if auto_context else None) or {"source": "unknown"}
+    data = _resolve_context_source(percent, used_tokens, window_tokens, auto_context, platform)
     window = data.get("window_tokens")
-    if percent is None and window:
-        percent = min(100, data["used_tokens"] * 100 / window)
+    if percent is None:
+        percent = (
+            data["current_percent"]
+            if "current_percent" in data
+            else (min(100, data["used_tokens"] * 100 / window) if window else None)
+        )
     if reserve and not window:
         raise ValueError("预测消耗需要已知的上下文窗口大小")
     projected = percent
@@ -315,7 +401,9 @@ def compact_state(state: dict, stage: str) -> dict:
         # 只对可丢弃项去重。带有否定、授权、失败或待办语义的行保守保留。
         unique = list(dict.fromkeys(reversed(items)))
         guard = re.compile(
-            r"不|未|否|禁|勿|严|授权|失败|风险|纠正|取消|必须|仅|待办|证据|错误|待确认|\b(?:no|not|never|deny|fail\w*|error|pending|todo|must|permission|forbid\w*)\b",
+            r"禁止|严禁|不得|不要|不可|不能|不许|绝不|切勿|勿动|未授权|未通过|未完成|否认|拒绝|"
+            r"授权|失败|风险|纠正|取消|必须|仅限|待办|证据|错误|待确认|红线|回滚|"
+            r"\b(?:no|not|never|deny|fail\w*|error|pending|todo|must|permission|forbid\w*)\b",
             re.I,
         )
         allowance = {"light": 1800, "deep": 480, "pause": 0}[stage]

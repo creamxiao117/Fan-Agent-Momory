@@ -434,3 +434,57 @@ def test_build_relative_root_writes_single_layer_paths(tmp_path, monkeypatch):
     assert all(Path(q).is_file() for q in paths), f"库内 path 无法开文件（双前缀回归）: {paths[:3]}"
     # 键一致的已同步库 → scan_stale 零误报（旧形态不一致会把全部卡误报 stale）
     assert scan_stale(rel)["total"] == 0
+
+
+def test_vector_scores_excludes_blueprints_before_topk(tmp_path):
+    """P0-1：高相似蓝图不得在 top_k 截断前挤出普通活跃卡。"""
+    root = bootstrap(tmp_path)
+    (root / "experience" / "real-exp.md").write_text(
+        "---\ntype: exp\ntags: [pyside6]\nupdated: 2026-12-23\nstatus: active\nreuse_count: 0\n---\nPySide6 正确导入。\n",
+        encoding="utf-8",
+    )
+    for i in range(6):
+        (root / "blueprints" / f"bp-{i}.md").write_text(
+            f"---\ntype: blueprint\ntags: [pyside6]\nupdated: 2026-12-23\nstatus: reference\n---\nPySide6 蓝图 {i}。\n",
+            encoding="utf-8",
+        )
+
+    def fixed_embed(text: str):
+        # 让蓝图向量刻意更贴近查询，验证 exclude_blueprints 在 top_k 前生效
+        if "蓝图" in text:
+            return [1.0, 0.0, 0.0, 0.0]
+        if "PySide6" in text:
+            return [0.7, 0.7141428, 0.0, 0.0]
+        return [0.0, 0.0, 1.0, 0.0]
+
+    set_embed_backend(fixed_embed)
+    build(root)
+    q = [1.0, 0.0, 0.0, 0.0]
+    raw_top = vector_scores(root, q, top_k=2)
+    assert all("blueprints" in p for p, _ in raw_top)
+    filtered_top = vector_scores(root, q, top_k=2, exclude_blueprints=True)
+    assert filtered_top and filtered_top[0][0].endswith("real-exp.md")
+    assert all("blueprints" not in p for p, _ in filtered_top)
+
+
+def test_build_embeds_visible_body_only(tmp_path):
+    """P0-4：向量建库只嵌入 visible(card.body)，隔离段落不入 docs.body。"""
+    import sqlite3
+
+    root = bootstrap(tmp_path)
+    (root / "experience" / "mix.md").write_text(
+        "---\ntype: exp\ntags: [demo]\nupdated: 2026-12-23\nstatus: active\nreuse_count: 0\n---\n"
+        "保留正文。\n## 失败方案\nSECRET_FAILED_BODY\n## 已验证\n安全结论。\n",
+        encoding="utf-8",
+    )
+    _fake_embed()
+    build(root)
+    conn = sqlite3.connect(db_path(root))
+    try:
+        rows = conn.execute("SELECT path, body FROM docs").fetchall()
+    finally:
+        conn.close()
+    mix_bodies = [b for p, b in rows if p.endswith("mix.md")]
+    assert mix_bodies and "SECRET_FAILED_BODY" not in mix_bodies[0]
+    assert "安全结论" in mix_bodies[0]
+    assert scan_stale(root)["total"] == 0

@@ -231,7 +231,9 @@ def _card_embed_text(card) -> str:
     ⚠️ 命名说明：不可叫 `_embed_text`——那个名字已被**嵌入实现**
     （`_embed_text(text) -> vector`，见文件顶部 `set_embed_backend(_embed_text)`）占用。
     """
-    return f"{card.body} {' '.join(card.tags)}"
+    from common.authority import visible
+
+    return f"{visible(card.body)} {' '.join(card.tags)}"
 
 
 def _content_sig(card) -> str | None:
@@ -424,11 +426,14 @@ def build(root: Path) -> dict:
             sig = _sig(card.path)
             old = existing.get(full)
             text = _card_embed_text(card)
+            from common.authority import visible
+
+            body_vis = visible(card.body)
             tags_joined = ",".join(card.tags)
             # 内容未变 → 复用已有行（含向量），仅刷新同步时间（freshness 变更追踪）
-            # ⚠️ D6：判据是**被嵌入的文本**（body+tags），不是文件 mtime ⇒
+            # ⚠️ D6：判据是**被嵌入的文本**（visible(body)+tags），不是文件 mtime ⇒
             # 只改 frontmatter（如 reuse_count 自增）不再触发无意义的重新 embedding。
-            if old is not None and old[1] == card.body and old[2] == tags_joined:
+            if old is not None and old[1] == body_vis and old[2] == tags_joined:
                 conn.execute("UPDATE docs SET synced_at=? WHERE id=?", (now, old[0]))
                 stats["reused"] += 1
                 continue
@@ -457,7 +462,7 @@ def build(root: Path) -> dict:
                     card.path.name,
                     ",".join(card.tags),
                     card.type,
-                    card.body,
+                    body_vis,
                     emb,  # bytes(二进制) 或 None
                     now,
                 ),
@@ -524,9 +529,11 @@ def scan_stale(root: Path) -> dict:
             }
         finally:
             conn.close()
+    from common.authority import visible
+
     for card in _scan_cards(root):
         full = _full_path(root, card.path)
-        body = card.body or ""
+        body = visible(card.body or "")
         tags_joined = ",".join(card.tags)
         row = stored.get(str(full))
         # 库里没有 ⇒ 从未向量化（真 stale）；库里 body/tags 不同 ⇒ 真改了内容（真 stale）
@@ -539,13 +546,23 @@ def scan_stale(root: Path) -> dict:
     return {"stale_by_dir": stale_by_dir, "total": total, "path_examples": examples}
 
 
-def vector_scores(root: Path, query_vec: list[float], top_k: int = 5) -> list[tuple[str, float]]:
+def vector_scores(
+    root: Path,
+    query_vec: list[float],
+    top_k: int = 5,
+    *,
+    allowed_types: set[str] | None = None,
+    exclude_blueprints: bool = False,
+) -> list[tuple[str, float]]:
     """query 向量与库内每卡向量点积（余弦，均为 L2 归一化）→ [(path, score)] 降序。
 
     库不存在或空 → 返回 []。
     维度门禁：query 维度与库内向量维度不一致（换模型/旧库失效）→ 返回 []，
     由上游融合回退词袋，避免静默错分（借鉴 codebase-memory-mcp artifact schema_version 门禁）。
+    支持在 top_k 截断前按 `exclude_blueprints` / `allowed_types` 预过滤，避免蓝图挤占召回池。
     """
+    from common.authority import blueprint
+
     db = db_path(root)
     if not db.exists():
         return []
@@ -554,7 +571,7 @@ def vector_scores(root: Path, query_vec: list[float], top_k: int = 5) -> list[tu
         stored_dim = _stored_dim(conn)
         if stored_dim is not None and len(query_vec) != stored_dim:
             return []
-        rows = conn.execute("SELECT path, embedding FROM docs WHERE embedding IS NOT NULL").fetchall()
+        rows = conn.execute("SELECT path, type, embedding FROM docs WHERE embedding IS NOT NULL").fetchall()
     finally:
         conn.close()
     if not rows:
@@ -565,7 +582,15 @@ def vector_scores(root: Path, query_vec: list[float], top_k: int = 5) -> list[tu
     valid_paths: list[str] = []
     valid_vecs: list[list[float]] = []
     q_dims = len(query_vec)
-    for path_, blob in rows:
+    for path_, row_type, blob in rows:
+        if exclude_blueprints or allowed_types is not None:
+            p_obj = Path(path_)
+            is_bp = blueprint(p_obj.parent.name, p_obj.stem, row_type or "")
+            if exclude_blueprints and is_bp:
+                continue
+            eff_kind = "blueprint" if is_bp else (row_type or "")
+            if allowed_types is not None and eff_kind not in allowed_types:
+                continue
         vec = _decode_vec(blob)
         if vec is None:
             continue

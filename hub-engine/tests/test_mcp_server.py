@@ -142,7 +142,7 @@ def test_context_is_bound_to_codex_client(tmp_path, monkeypatch):
 
     async def run():
         async with memory_session(server) as session:
-            for platform, stage in [("code", "pause"), ("pi", "unknown"), ("trae", "unknown")]:
+            for platform, stage in [("code", "pause"), ("unknown", "unknown"), ("pi", "unknown"), ("trae", "unknown")]:
                 res = await session.call_tool("hub_search", {"query": "", "platform": platform})
                 payload = json.loads(res.content[0].text)
                 assert payload["budget"] == stage
