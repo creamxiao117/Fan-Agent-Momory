@@ -1,4 +1,6 @@
 [check-code]
 # AgentMemoryHub 为引擎自动生成的运行态数据中枢（draft/conflicts/卡片/retro 日志/INDEX.md），
-# 不属于手写源码，排除在静态 lint 与文件收集之外；其内容质量由引擎 lint 子命令（tools/lint.py）负责。
-exclude = ["AgentMemoryHub"]
+# 不属于手写源码：静态扫描与测试发现完全排除，仅在测试隔离沙盒内物理拷贝只读副本（跳过 .git）。
+# work/_archive 与 docs/archive 为已退役历史归档快照（与 .ruff.toml 排除口径一致）。
+exclude = ["work/_archive", "docs/archive"]
+runtime_readonly_dirs = ["AgentMemoryHub"]

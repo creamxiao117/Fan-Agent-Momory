@@ -9,7 +9,7 @@
 
 from pathlib import Path
 
-from common.gate_scope import GATES, classify, gates_to_run
+from common.gate_scope import GATES, _norm, classify, gates_to_run
 from scripts.gate_runner import _demangle_repo_root
 from scripts.gate_runner import main as runner_main
 
@@ -37,6 +37,14 @@ def test_demangle_repo_root_is_conservative(tmp_path: Path):
 
 
 # ── classify：作用域判定 ───────────────────────────────────────
+
+
+def test_norm_strips_dot_slash_without_eating_dotfiles():
+    """`_norm` 剥离 `./` / `/` 前缀时不得吃掉 `.github`、`.ruff.toml` 等隐藏路径首点。"""
+    assert _norm("./hub-engine/tools/retrieve.py") == "hub-engine/tools/retrieve.py"
+    assert _norm("/AgentMemoryHub/rules/x.md") == "rules/x.md"
+    assert _norm(".github/workflows/ci.yml") == ".github/workflows/ci.yml"
+    assert _norm("./.ruff.toml") == ".ruff.toml"
 
 
 def test_py_only_triggers_code_gate_only():

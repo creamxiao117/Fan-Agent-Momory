@@ -5,6 +5,7 @@
 （定时任务的"假绿"）。契约测试只调函数，测不出入口缺失 —— 本文件把这个洞钉死。
 """
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -23,6 +24,7 @@ def test_module_cli_help_prints_usage():
         text=True,
         encoding="utf-8",
         errors="replace",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         cwd=ENGINE,
         timeout=120,
     )

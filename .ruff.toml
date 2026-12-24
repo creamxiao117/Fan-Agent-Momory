@@ -15,3 +15,9 @@ extend-exclude = [
 
 # 行宽放宽到 120：覆盖内嵌 HTML/CSS 模板字符串和 docstring
 line-length = 120
+
+[lint]
+# 与 hub-engine/pyproject.toml 口径对齐：显式声明 select 避免外层门禁覆盖子包配置；
+# E402 为仓内脚本 sys.path.insert 后导入的显式豁免。
+select = ["E4", "E7", "E9", "F", "W", "I", "B"]
+ignore = ["E402"]

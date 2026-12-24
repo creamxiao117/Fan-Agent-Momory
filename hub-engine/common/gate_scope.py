@@ -90,7 +90,10 @@ L0_PREFIXES: tuple[str, ...] = tuple(f"{d}/" for d in _AUTHORITY_DIRS)
 
 def _norm(path: str) -> str:
     """归一为仓库相对 posix 路径：兼容外层仓（`AgentMemoryHub/rules/x.md`）与中枢仓（`rules/x.md`）。"""
-    p = str(path).replace("\\", "/").lstrip("./")
+    p = str(path).replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    p = p.lstrip("/")
     if p.startswith("AgentMemoryHub/"):
         p = p[len("AgentMemoryHub/") :]
     return p

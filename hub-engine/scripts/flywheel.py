@@ -13,6 +13,7 @@
 """
 
 import argparse
+import os
 import subprocess
 import sys
 from datetime import datetime
@@ -936,6 +937,7 @@ def _generate_report(hub: Path, skillhub: Path) -> str | None:
         text=True,
         encoding="utf-8",
         errors="replace",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         timeout=300,
     )
     if gen.returncode != 0:

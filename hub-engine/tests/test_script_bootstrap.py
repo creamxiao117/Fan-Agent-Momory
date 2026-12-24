@@ -9,6 +9,7 @@
 """
 
 import ast
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -78,6 +79,7 @@ def test_orchestrator_runs_from_foreign_cwd(tmp_path):
         text=True,
         encoding="utf-8",
         errors="replace",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         cwd=tmp_path,  # 关键：cwd 不是 hub-engine
         timeout=120,
     )
