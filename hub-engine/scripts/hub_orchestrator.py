@@ -20,7 +20,9 @@ if str(_HUB_ENGINE) not in sys.path:
     sys.path.insert(0, str(_HUB_ENGINE))
 
 from common.config import external_path  # noqa: E402
-from common.proc import run_utf8  # noqa: E402
+from common.proc import run_utf8, sanitize_foreign_pythonpath  # noqa: E402
+
+sanitize_foreign_pythonpath()
 
 # SkillHub 检出根：env SKILLHUB_ROOT → hub.config.yaml:external_paths.skillhub → 内置默认
 # （原为在 3 条命令里各写死一次盘符路径；收敛为**单点**，换机只改一处）

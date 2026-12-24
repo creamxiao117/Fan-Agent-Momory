@@ -23,7 +23,7 @@ _HUB_ENGINE_DIR = Path(__file__).resolve().parents[2]
 if str(_HUB_ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(_HUB_ENGINE_DIR))
 
-from common.proc import run_utf8  # noqa: E402  (需先 sys.path.insert)
+from common.proc import run_utf8, utf8_env  # noqa: E402  (需先 sys.path.insert)
 
 _LOCAL_TZ = timezone(timedelta(hours=+8))
 
@@ -64,6 +64,7 @@ def resolve_python(engine_dir: Path | None = None) -> str:
                 [str(cand), "-c", "import pytest"],
                 capture_output=True,
                 text=True,
+                env=utf8_env(),
                 timeout=30,
                 check=False,
             )

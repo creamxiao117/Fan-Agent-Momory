@@ -2,6 +2,13 @@
 
 按轮次（R1…）追加；每条含巡检/门禁结果、决策与进行中的事项。当前状态见 `WORK.md`。
 
+## [2026-12-24] R40 | 根治 B6（启动自清异源 `PYTHONPATH`）+ 三仓推送收口
+
+- **三仓推送**：`202612-AutoDeBug`（`59758e4..3372ed4`）、`AgentMemoryHub`（`e518480..1bcc3bc`）、`Fan-Agent-Momory`（`3895965..0846b7f`）均已快进推送至 `origin`。
+- **B6 根因与方案**：Hermes 向子 shell 注入 Python 3.14 的 `site-packages`，抢在项目 `.venv`(3.11) 之前导致 `numpy` ABI 崩溃与 embed 降级。不新增模块（维持 `INVENTORY.json` 114 棘轮），在 `hub-engine/common/proc.py` 收敛单一来源净化器：`_allowed_env_prefixes()` 锚定当前解释器 `sys.prefix`/`sys.base_prefix`，仅精准剔除异源 `site-packages`/`dist-packages`（绝不误伤项目路径或测试 `_shim`）。
+- **全入口接线**：`sanitize_foreign_pythonpath()` 已接入 `engine.py`、`mcp_server.py`、`scripts/patrol_runner.py`、`scripts/hub_mcp_launcher.py`、`scripts/auto_flywheel.py`、`scripts/flywheel.py`、`scripts/hub_orchestrator.py`（均位于业务/第三方 import 之前）；`utf8_env()` 与 `hub_mcp_launcher.launch()` / `patrol.core.resolve_python()` 子进程统一净化；`scripts/{nightly_consolidate,run_patrol,run_weekly_health}.cmd` 补 `set "PYTHONPATH="`（保持纯 ASCII + CRLF）。
+- **端到端红绿验证**：在 `tests/test_patrol_resolve_python.py` 新增 `TestSanitizeForeignPythonpath`（含投毒 `hermes_314/Lib/site-packages/numpy.py` 真实子进程红绿防线 + 7 入口接线断言）。
+
 ## [2026-12-24] R39 | P0 闭环收口 + agy 完整贡献者接入 + AutoDeBug `runtime_readonly_dirs` 隔离验收
 
 - **P0 闭环**：多平台上下文预算（`agy` 只读 `usage-monitor` 插件公开快照 `cli-status-snapshot.json`，严禁爬内部库；`unknown` 禁借用 `CODEX_THREAD_ID`；`hub_get` 接预算门控）；选项 B 分级兜底（`match_scope` + `unmatched_terms`）；选项 A3 失败经验隔离（结构化/显式 marker/窄化失败标签 + 围栏状态机 + 行内反引号豁免）；双仓单一策略源（`common/authority.py` 镜像至 `202612-AutoDeBug`）。

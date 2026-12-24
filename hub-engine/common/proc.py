@@ -30,9 +30,16 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
+from pathlib import Path
 from typing import Any
 
-__all__ = ["utf8_env", "run_utf8"]
+__all__ = [
+    "utf8_env",
+    "run_utf8",
+    "strip_foreign_pythonpath",
+    "sanitize_foreign_pythonpath",
+]
 
 #: 子进程 Python 侧的 UTF-8 开关（产出端；用 setdefault 语义，见 utf8_env 文档）
 _UTF8_ENV_KEYS = {
@@ -40,15 +47,111 @@ _UTF8_ENV_KEYS = {
     "PYTHONIOENCODING": "utf-8",
 }
 
+_PKG_DIR_NAMES = frozenset({"site-packages", "dist-packages"})
+
+
+def _allowed_env_prefixes() -> tuple[str, ...]:
+    """当前解释器允许的 env 根目录（prefix / base_prefix 的规范形态）。"""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in (sys.prefix, sys.base_prefix):
+        if not raw:
+            continue
+        for cand in (os.path.abspath(raw), str(Path(raw).resolve())):
+            norm = os.path.normcase(cand).rstrip("\\/")
+            if norm and norm not in seen:
+                seen.add(norm)
+                out.append(norm)
+    return tuple(out)
+
+
+def _is_under_prefix(candidate: str, prefix: str) -> bool:
+    return candidate == prefix or candidate.startswith(prefix + os.sep)
+
+
+def _is_foreign_site_packages(entry: str, allowed: tuple[str, ...]) -> bool:
+    """判定条目是否为异源环境的 site-packages / dist-packages（绝不误伤项目路径或非包目录）。"""
+    if not entry:
+        return False
+    parts = {p.lower() for p in entry.replace("\\", "/").split("/") if p}
+    if not (parts & _PKG_DIR_NAMES):
+        return False
+    try:
+        candidates = (
+            os.path.normcase(os.path.abspath(entry)).rstrip("\\/"),
+            os.path.normcase(str(Path(entry).resolve())).rstrip("\\/"),
+        )
+    except OSError:
+        candidates = (os.path.normcase(os.path.abspath(entry)).rstrip("\\/"),)
+    return all(not any(_is_under_prefix(cand, pref) for pref in allowed) for cand in candidates)
+
+
+def strip_foreign_pythonpath(
+    raw: str,
+    *,
+    allowed_prefixes: tuple[str, ...] | None = None,
+) -> tuple[str, list[str]]:
+    """从 PYTHONPATH 字符串中剔除异源 site-packages / dist-packages，返回 (净化值, 已移除列表)。"""
+    if not raw:
+        return "", []
+    allowed = allowed_prefixes if allowed_prefixes is not None else _allowed_env_prefixes()
+    kept: list[str] = []
+    removed: list[str] = []
+    for item in raw.split(os.pathsep):
+        if not item:
+            continue
+        if _is_foreign_site_packages(item, allowed):
+            removed.append(item)
+        else:
+            kept.append(item)
+    return os.pathsep.join(kept), removed
+
+
+def sanitize_foreign_pythonpath(*, allowed_prefixes: tuple[str, ...] | None = None) -> list[str]:
+    """启动自清：从 sys.path 与 os.environ['PYTHONPATH'] 剔除异源 site-packages（根治 B6）。"""
+    allowed = allowed_prefixes if allowed_prefixes is not None else _allowed_env_prefixes()
+    removed: list[str] = []
+    seen: set[str] = set()
+
+    cleaned_sys: list[str] = []
+    for entry in sys.path:
+        if _is_foreign_site_packages(entry, allowed):
+            if entry not in seen:
+                seen.add(entry)
+                removed.append(entry)
+        else:
+            cleaned_sys.append(entry)
+    sys.path[:] = cleaned_sys
+
+    raw_pp = os.environ.get("PYTHONPATH", "")
+    if raw_pp:
+        cleaned_pp, pp_removed = strip_foreign_pythonpath(raw_pp, allowed_prefixes=allowed)
+        if cleaned_pp:
+            os.environ["PYTHONPATH"] = cleaned_pp
+        else:
+            os.environ.pop("PYTHONPATH", None)
+        for item in pp_removed:
+            if item not in seen:
+                seen.add(item)
+                removed.append(item)
+    return removed
+
 
 def utf8_env(base: dict[str, str] | None = None) -> dict[str, str]:
-    """返回带 UTF-8 开关的子进程环境变量副本。
+    """返回带 UTF-8 开关且已净化异源 PYTHONPATH 的子进程环境变量副本。
 
     ``base=None`` ⇒ 以当前进程环境为底；否则以 ``base`` 为底（**不修改入参**）。
     已显式声明的 ``PYTHONUTF8`` / ``PYTHONIOENCODING`` **保持调用方的值**——
     「两端都显式声明」意味着显式意图优先于默认值。
     """
     env = dict(os.environ if base is None else base)
+    raw_pp = env.get("PYTHONPATH", "")
+    if raw_pp:
+        cleaned_pp, _ = strip_foreign_pythonpath(raw_pp)
+        if cleaned_pp:
+            env["PYTHONPATH"] = cleaned_pp
+        else:
+            env.pop("PYTHONPATH", None)
     for key, value in _UTF8_ENV_KEYS.items():
         env.setdefault(key, value)
     return env

@@ -38,6 +38,11 @@ _HUB_ENGINE = Path(__file__).resolve().parents[1]
 if str(_HUB_ENGINE) not in sys.path:
     sys.path.insert(0, str(_HUB_ENGINE))
 
+# B6 根治：在任何第三方/业务模块 import 之前剔除异源 site-packages 污染
+from common.proc import sanitize_foreign_pythonpath as _sanitize_pp  # noqa: E402
+
+_sanitize_pp()
+
 from scripts.patrol.core import (
     _LOCAL_TZ,
     PatrolReport,

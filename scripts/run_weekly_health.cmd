@@ -7,6 +7,7 @@ setlocal
 chcp 65001 >nul
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
+set "PYTHONPATH="
 
 for %%I in ("%~dp0..") do set "PROJ=%%~fI"
 set "ROOT=%PROJ%\AgentMemoryHub"

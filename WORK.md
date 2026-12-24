@@ -21,7 +21,7 @@
 | **B1–B2** | ✅ 端点漂移修复（2026-12-16）：`status.collect_llm_status()`/`llm_health` 改配置驱动（`local_chat.url` → Strata :8080 + `autostart`）、删 `~/.lmstudio-manual-offline`；hermes `lm_studio`→`strata`（aliases/`memory_query_rewrite` 同步）；实测巡检 available=True；`state.db` 只读查 0 条 live 会话绑 lm_studio（未手改 DB） | 备份 `config.yaml.bak-20261216-strata` |
 | **B3–B4** | ✅ agy 预案卡补 `grade: domain`（消 audit P0）+ `capability_scan --write`（漂移=Codex 升级改 node_repl 路径）→ `--check` PASS | — |
 | **B5** | ✅ confirm/ingest 删除边界加固（2026-12-18）：`_protect_minus_own` 把「预改脏源文件」的删除交回提交域（confirm 的 src+pred / ingest 的 consumed 草稿）；先证红（旧代码 2 failed）后修，全量 **1050 passed** | 经验卡 `2026-12-18-sync-protect-exempts-own-deletions-ghost-tracking` · 中枢补全提交 `ca7ecc9` |
-| **B6** | **PYTHONPATH 注入劫持根治**（待办）：Hermes 注入 3.14 site-packages 抢在 `.venv`(3.11) 前 ⇒ numpy ABI 崩溃 → embed degraded；现 workaround=`PYTHONPATH=` 前缀；根治=引擎/巡检启动自清 + 单测钉住（注入源头未定位） | 经验卡 `2026-12-18-hermes-pythonpath-hijacks-venv-numpy-abi` · 2026-12-18 实测 |
+| **B6** | ✅ **PYTHONPATH 注入劫持根治**（2026-12-24）：`common/proc.py` 新增 `strip_foreign_pythonpath` / `sanitize_foreign_pythonpath`，并入 `utf8_env()`；已接入 `engine`/`mcp_server`/`patrol_runner`/`hub_mcp_launcher`/`auto_flywheel`/`flywheel`/`hub_orchestrator` 及 3 个 `.cmd`；投毒异源 `numpy.py` 端到端红绿实证通过 | 详 `RUNLOG.md` R40 |
 | **B7** | ✅ 审查修复 P1×9+P2×5（2026-12-19，全量 1084 passed） | 延后：663 文件 `git add --renormalize`（CRLF 清理） |
 | **B8** | ✅ P0 闭环 + agy 完整贡献者接入 + AutoDeBug 隔离验收（2026-12-24）：多平台预算（agy 读 `usage-monitor` 快照）/分级兜底（`match_scope`）/A3 失败隔离/双仓策略单源；`agy` 登记 `hub.config.yaml`+`platform_bridge`+`capabilities.*`（1000/1000）；`vector.db` 备份核验 `897/stale=0`；`.check-code.toml` 启用 `runtime_readonly_dirs` + `flywheel.py` 转 LF | 详 `RUNLOG.md` R39 |
 

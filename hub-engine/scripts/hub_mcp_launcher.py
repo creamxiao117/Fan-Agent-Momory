@@ -18,6 +18,9 @@ if str(_HUB_ENGINE) not in sys.path:
     sys.path.insert(0, str(_HUB_ENGINE))
 
 from common.config import external_path  # noqa: E402
+from common.proc import sanitize_foreign_pythonpath, utf8_env  # noqa: E402
+
+sanitize_foreign_pythonpath()
 
 CST = timezone(timedelta(hours=8))
 BACKUP_DIR_NAME = "mcp_backups"
@@ -119,7 +122,7 @@ def launch(explicit_path: str | None, hub_root: str, platform: str) -> int:
     print(f"[launcher] 启动: {' '.join(cmd)}", file=sys.stderr)
     ledger_path = Path(hub_root) / ".sync" / "state" / "mcp_connect_ledger.jsonl"
     try:
-        rc = subprocess.call(cmd, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr)
+        rc = subprocess.call(cmd, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, env=utf8_env())
         append_ledger(
             ledger_path,
             {

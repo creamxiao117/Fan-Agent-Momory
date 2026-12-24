@@ -32,7 +32,9 @@ _sys_mod.path.insert(0, str(_SCRIPT_DIR.parent))
 from flywheel_runlog import append_record, make_record
 from flywheel_runlog import main as runlog_main
 
-from common.proc import run_utf8  # noqa: E402  (需先 sys.path.insert)
+from common.proc import run_utf8, sanitize_foreign_pythonpath  # noqa: E402  (需先 sys.path.insert)
+
+sanitize_foreign_pythonpath()
 
 
 def _run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:

@@ -165,3 +165,99 @@ class TestNoBareSysExecutable:
             'sys.executable, "-m", "ruff"',
         ):
             assert forbidden not in src, f"steps.py 仍用裸 sys.executable 起质量门禁：{forbidden}"
+
+
+class TestSanitizeForeignPythonpath:
+    """B6 回归防线：启动自清与子进程环境均须剔除异源 site-packages 污染。"""
+
+    def test_strips_foreign_site_packages_keeps_project_and_own_venv(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        from common.proc import sanitize_foreign_pythonpath
+
+        foreign = str(tmp_path / "hermes_314" / "venv" / "Lib" / "site-packages")
+        project = str(tmp_path / "my_project")
+        own_sp = str(Path(sys.prefix) / "Lib" / "site-packages")
+
+        monkeypatch.setattr(sys, "path", [foreign, project, own_sp, *sys.path])
+        monkeypatch.setenv("PYTHONPATH", os.pathsep.join([foreign, project]))
+
+        removed = sanitize_foreign_pythonpath()
+        assert foreign in removed
+        assert foreign not in sys.path
+        assert project in sys.path
+        assert own_sp in sys.path
+        assert os.environ.get("PYTHONPATH") == project
+
+    def test_utf8_env_strips_foreign_pythonpath_for_subprocesses(self, tmp_path: Path) -> None:
+        import os
+
+        from common.proc import utf8_env
+
+        foreign = str(tmp_path / "hermes_314" / "venv" / "Lib" / "site-packages")
+        project = str(tmp_path / "my_project")
+
+        mixed = utf8_env({"PYTHONPATH": os.pathsep.join([foreign, project])})
+        assert mixed["PYTHONPATH"] == project
+        assert mixed["PYTHONUTF8"] == "1"
+        assert mixed["PYTHONIOENCODING"] == "utf-8"
+
+        only_foreign = utf8_env({"PYTHONPATH": foreign})
+        assert "PYTHONPATH" not in only_foreign
+
+    def test_engine_entrypoint_survives_poisoned_foreign_numpy_pythonpath(self, tmp_path: Path) -> None:
+        """端到端红绿：投毒异源 site-packages/numpy.py 下裸导入必红，经 engine 启动必须绕过。"""
+        import os
+
+        poison_dir = tmp_path / "hermes_314" / "Lib" / "site-packages"
+        poison_dir.mkdir(parents=True)
+        (poison_dir / "numpy.py").write_text(
+            "raise ImportError(\"No module named 'numpy._core._multiarray_umath'\")\n",
+            encoding="utf-8",
+        )
+        env = {**os.environ, "PYTHONPATH": str(poison_dir), "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+
+        # 红：不经过净化器直接 import numpy 必命中投毒模块
+        red = subprocess.run(
+            [sys.executable, "-c", "import numpy"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            cwd=_HUB_ENGINE_DIR,
+            timeout=30,
+            check=False,
+        )
+        assert red.returncode != 0
+        assert "_multiarray_umath" in (red.stderr + red.stdout)
+
+        # 绿：先 import engine 触发启动自清，再 import numpy 不再命中投毒
+        green = subprocess.run(
+            [sys.executable, "-c", "import engine, numpy; print('OK', numpy.__file__)"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            cwd=_HUB_ENGINE_DIR,
+            timeout=30,
+            check=False,
+        )
+        assert "_multiarray_umath" not in (green.stderr + green.stdout)
+        assert green.returncode == 0, green.stderr[:400]
+
+        # 接线断言：核心入口均须调用 sanitize_foreign_pythonpath
+        for rel in (
+            "engine.py",
+            "mcp_server.py",
+            "scripts/patrol_runner.py",
+            "scripts/hub_mcp_launcher.py",
+            "scripts/auto_flywheel.py",
+            "scripts/flywheel.py",
+            "scripts/hub_orchestrator.py",
+        ):
+            src = (_HUB_ENGINE_DIR / rel).read_text(encoding="utf-8")
+            assert "sanitize_foreign_pythonpath" in src, f"{rel} 缺少启动自清接线"

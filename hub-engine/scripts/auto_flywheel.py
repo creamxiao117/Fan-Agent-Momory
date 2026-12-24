@@ -20,6 +20,10 @@ from pathlib import Path
 # 确保可 import hub-engine 同级模块
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from common.proc import sanitize_foreign_pythonpath  # noqa: E402
+
+sanitize_foreign_pythonpath()
+
 from common.frontmatter import today_iso
 
 

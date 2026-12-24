@@ -13,6 +13,11 @@ from pathlib import Path
 # 让 engine.py 能 import commands/ 子包（同级目录）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# B6 根治：在任何第三方/业务模块 import 之前剔除异源 site-packages 污染
+from common.proc import sanitize_foreign_pythonpath as _sanitize_pp  # noqa: E402
+
+_sanitize_pp()
+
 # === P1 拆分：从 commands 子包导入各子命令处理函数 ===
 from commands import (  # noqa: I001  (must precede common.config — needs sys.path insert)
     cmd_audit,
