@@ -44,7 +44,7 @@ echo [%date% %time%] ==== night-consolidate start ==== >> "%LOG%"
 cd /d "%ENGINE%"
 
 echo [%date% %time%] -- 1/4 distill (5 platforms) -- >> "%LOG%"
-for %%P in (code hermes ref trae workbuddy) do (
+for %%P in (code hermes ref workbuddy) do (
   echo [%date% %time%]    distill platform=%%P >> "%LOG%"
   "%PY%" engine.py distill --root "%ROOT%" --platform %%P >> "%LOG%" 2>&1
   echo [%date% %time%]    distill platform=%%P exit=!ERRORLEVEL! >> "%LOG%"

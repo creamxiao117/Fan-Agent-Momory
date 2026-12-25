@@ -36,14 +36,15 @@ def _register_platform(root: Path, name: str, mem_dir: Path) -> None:
     cfg_path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
-def test_supported_platforms_covers_mavis_and_deepseek():
-    """mavis / deepseek 必须在适配器注册表内（本次修复的核心断言）"""
+def test_supported_platforms_covers_registered_and_excludes_retired():
+    """在役平台必须在适配器注册表内；已退役平台（trae/deepseek）不得回潮。"""
     assert "mavis" in SUPPORTED_PLATFORMS
-    assert "deepseek" in SUPPORTED_PLATFORMS
+    assert "pi" in SUPPORTED_PLATFORMS
     assert "agy" in SUPPORTED_PLATFORMS
-    # 原有平台不得因重构被误删（trae 于 2026-10-05 用户裁定退役，已从注册表与 hub.config.yaml 同时移除）
+    # 原有平台不得因重构被误删（trae 2026-10-05 退役，deepseek 2026-12-25 退役）
     assert {"hermes", "code", "workbuddy"} <= SUPPORTED_PLATFORMS
     assert "trae" not in SUPPORTED_PLATFORMS, "trae 已退役：不得回潮到适配器注册表"
+    assert "deepseek" not in SUPPORTED_PLATFORMS, "deepseek 已退役：不得回潮到适配器注册表"
 
 
 def test_check_platforms_no_warning_for_registered_platforms(tmp_path):
@@ -53,7 +54,7 @@ def test_check_platforms_no_warning_for_registered_platforms(tmp_path):
     mem.mkdir(exist_ok=True)
     (mem / "MEMORY.md").write_text("## 卡片\n正文\n", encoding="utf-8")
 
-    for name in ("mavis", "deepseek"):
+    for name in ("mavis", "pi"):
         _register_platform(root, name, mem)
 
     warnings, infos = _check_platforms(root)
