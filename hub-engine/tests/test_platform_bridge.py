@@ -117,14 +117,14 @@ def test_adapter_for_hermes_sect_others_md():
     assert isinstance(adapter_for("trae", None), MdSectionAdapter)
 
 
-def test_adapter_for_mavis_pi_agy_use_md_sections():
+def test_adapter_for_mavis_deepseek_use_md_sections():
     """mavis / pi / agy 走 ## 分段适配器（deepseek 已于 2026-12-25 退役）"""
     assert isinstance(adapter_for("mavis", None), MdSectionAdapter)
     assert isinstance(adapter_for("pi", None), MdSectionAdapter)
     assert isinstance(adapter_for("agy", None), MdSectionAdapter)
 
 
-def test_mavis_pi_adapter_roundtrip():
+def test_mavis_deepseek_adapter_roundtrip():
     """在役平台的解析→渲染往返必须无损（内容不被吞/不被改写）"""
     text = "## 卡片甲\n甲正文\n\n## 卡片乙\n乙正文\n"
     for platform in ("mavis", "pi", "agy"):

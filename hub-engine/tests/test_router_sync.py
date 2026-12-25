@@ -36,7 +36,7 @@ def _register_platform(root: Path, name: str, mem_dir: Path) -> None:
     cfg_path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
-def test_supported_platforms_covers_registered_and_excludes_retired():
+def test_supported_platforms_covers_mavis_and_deepseek():
     """在役平台必须在适配器注册表内；已退役平台（trae/deepseek）不得回潮。"""
     assert "mavis" in SUPPORTED_PLATFORMS
     assert "pi" in SUPPORTED_PLATFORMS
