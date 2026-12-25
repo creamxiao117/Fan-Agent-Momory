@@ -82,7 +82,7 @@ def check_mcp_platform(name, info, hub_root):
             with open(cfg, encoding="utf-8") as fh:
                 d = json.load(fh)
             servers = d.get("mcpServers", d.get("mcp_servers", {}))
-    except (OSError, json.JSONDecodeError, yaml.YAMLError) as exc:
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, yaml.YAMLError) as exc:
         result["checks"]["parse"] = "FAIL: " + str(exc)
         result["issues"].append("config 解析失败: " + str(exc))
         result["status"] = "RED"

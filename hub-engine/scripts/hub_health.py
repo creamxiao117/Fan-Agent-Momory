@@ -216,7 +216,7 @@ def collect_flywheel_activity(hub_root: Path, days: int = 7) -> dict:
         return out
     try:
         entries = json.loads(log.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return out
     if not isinstance(entries, list) or not entries:
         return out

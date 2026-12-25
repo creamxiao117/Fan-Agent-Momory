@@ -1,11 +1,11 @@
 {
   "mcpServers": {
     "agent-memory-hub": {
-      "command": "C:/Users/Fan-SJSS/AppData/Local/hermes/hermes-agent/venv/Scripts/python.exe",
+      "command": "D:/AIwork/20260817-Fan-Agent-Momory/.venv/Scripts/python.exe",
       "args": [
-        "C:/Users/Fan-SJSS/.trae-cn/worktrees/20260817-Fan-Agent-Momory/feat-implement-plan-ZilBmv/hub-engine/mcp_server.py",
+        "D:/AIwork/20260817-Fan-Agent-Momory/hub-engine/mcp_server.py",
         "--root",
-        "C:/Users/Fan-SJSS/.trae-cn/worktrees/20260817-Fan-Agent-Momory/feat-implement-plan-ZilBmv/AgentMemoryHub"
+        "D:/AIwork/20260817-Fan-Agent-Momory/AgentMemoryHub"
       ]
     }
   }

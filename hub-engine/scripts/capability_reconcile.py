@@ -75,7 +75,7 @@ def actual(root: Path) -> dict:
         return {}
     try:
         return json.loads(json_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
         return {}
 
 
@@ -954,7 +954,7 @@ def monthly_review(root: Path) -> dict:
     if prev_file.is_file():
         try:
             prev = json.loads(prev_file.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
             prev = {}
     prev_costs = (prev.get("platforms") or prev.get("costs") or {}) if prev else {}
     used = _monthly_used_skills(root)
@@ -974,7 +974,7 @@ def monthly_review(root: Path) -> dict:
     if last_file.is_file():
         try:
             last = json.loads(last_file.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
             last = {}
     last_costs = (last.get("platforms") or last.get("costs") or {}) if last else {}
 

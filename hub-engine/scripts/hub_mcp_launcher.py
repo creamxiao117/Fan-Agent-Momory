@@ -83,7 +83,7 @@ def patch_json_args(config_path: Path, old_args: list, new_args: list) -> bool:
     try:
         with open(config_path, encoding="utf-8") as fh:
             d = json.load(fh)
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return False
     mcp_servers = d.get("mcpServers", d.get("mcp_servers", {}))
     for name, conf in mcp_servers.items():

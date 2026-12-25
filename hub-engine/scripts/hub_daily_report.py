@@ -141,7 +141,7 @@ def _load_6panel(hub_root: Path) -> dict | None:
         return None
     try:
         return json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         return {"_error": str(exc)}
 
 

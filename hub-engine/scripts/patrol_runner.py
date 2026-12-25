@@ -125,7 +125,7 @@ def _skip_if_exists_report(root: Path) -> PatrolReport | None:
         return None
     try:
         existing_data = json.loads(existing_snap.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
         return None
     if not (existing_data.get("generated_at", "") and today in existing_data["generated_at"]):
         return None
@@ -300,7 +300,7 @@ def run_patrol(root: Path, *, dry_run: bool = False, skip_if_exists: bool = Fals
         if snap_path.is_file():
             try:
                 report.snapshot = json.loads(snap_path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
+            except (json.JSONDecodeError, OSError, UnicodeDecodeError):
                 report.snapshot = {}
         # 2026-10-29（P2-2）：`engine.py status --json` 的 health_scores **只看库自身的
         # 静态指标**（卡片孤儿/技能/飞轮/LLM 延迟），看不见巡检的门禁结果——

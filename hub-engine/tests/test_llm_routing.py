@@ -80,3 +80,27 @@ class TestSmartChatEffort:
         monkeypatch.setattr(engine.LLMHealthChecker, "is_available", lambda self: True)
         engine.smart_chat("你是记忆库去重决策器，请输出 JSON", "/tmp/nonexistent")
         assert seen["effort"] == "low"
+
+
+class TestLocalTimeoutAndUnicodeGuard:
+    def test_effective_local_timeout_scales_for_high_effort(self):
+        cfg = {"timeout": 60, "llm_routing": {"simple": {"effort": "low"}, "hard": {"effort": "high"}}}
+        assert engine._effective_local_timeout(cfg, "low") == 60
+        assert engine._effective_local_timeout(cfg, None) == 60
+        assert engine._effective_local_timeout(cfg, "high") >= 180
+
+        cfg_explicit = {"timeout": 60, "llm_routing": {"hard": {"effort": "high", "timeout": 240}}}
+        assert engine._effective_local_timeout(cfg_explicit, "high") == 240
+
+    def test_json_readers_survive_invalid_utf8_bytes(self, tmp_path):
+        from scripts.hub_mcp_launcher import patch_json_args
+        from tools.platform_bridge import _read_state
+
+        bad_json = tmp_path / "bad.json"
+        bad_json.write_bytes(b'{"k": "\xff\xfe"}')
+        assert patch_json_args(bad_json, [], []) is False
+
+        state_file = tmp_path / ".sync" / "state" / "pulled_code.json"
+        state_file.parent.mkdir(parents=True)
+        state_file.write_bytes(b'{"pulled": "\x80\x81"}')
+        assert _read_state(tmp_path, "code") == {"pulled": [], "pushed": [], "push": None}

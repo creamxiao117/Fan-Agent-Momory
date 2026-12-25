@@ -345,7 +345,7 @@ def _state_path(root: Path, platform: str) -> Path:
 def _read_state(root: Path, platform: str) -> dict:
     try:
         return json.loads(_state_path(root, platform).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return {"pulled": [], "pushed": [], "push": None}
 
 

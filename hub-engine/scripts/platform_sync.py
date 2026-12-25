@@ -226,7 +226,7 @@ def write_json(cfg: Path, server_key: str, block: dict) -> None:
         try:
             with open(cfg, encoding="utf-8") as fh:
                 data = json.load(fh)
-        except json.JSONDecodeError:
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             data = {}
     root_key = "mcpServers" if ("mcpServers" in data or "mcp_servers" not in data) else "mcp_servers"
     servers = data.setdefault(root_key, {})

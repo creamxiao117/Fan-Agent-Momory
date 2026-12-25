@@ -74,7 +74,7 @@ def _proposal_has_candidates(proposal_md: Path) -> bool:
         return True
     try:
         data = json.loads(data_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
         return True
     n = (data.get("meta") or {}).get("n_candidates")
     if n is None:

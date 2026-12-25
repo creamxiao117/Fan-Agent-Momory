@@ -213,7 +213,7 @@ def load_rows() -> list[dict]:
     for p in sorted(RETRO.glob("snapshot-*.json")):
         try:
             j = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as e:
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
             print(f"[WARN] 跳过不可读快照 {p.name}: {e}", file=sys.stderr)
             continue
         lint = j.get("lint") or {}

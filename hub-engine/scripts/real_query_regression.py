@@ -132,7 +132,7 @@ def load_snapshot(root: Path) -> list[dict] | None:
         return None
     try:
         payload = json.loads(p.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
         return None
     queries = payload.get("queries")
     if not isinstance(queries, list):

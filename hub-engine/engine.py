@@ -337,6 +337,20 @@ def _post_chat(url: str, model: str, prompt: str, max_tokens: int, timeout: int,
     return resp.json()["choices"][0]["message"]["content"].strip()
 
 
+def _effective_local_timeout(cfg: dict, effort: str | None = None) -> int:
+    """按推理档计算本地 LLM 超时：`effort=high` 时允许更长思考时间，避免 60s 误掐断。"""
+    local_cfg = cfg.get("local_chat") or {}
+    base = int(local_cfg.get("timeout") or cfg.get("timeout", 30))
+    if effort == "high":
+        routing = cfg.get("llm_routing") or {}
+        hard_cfg = routing.get("hard") or {}
+        hard_timeout = hard_cfg.get("timeout")
+        if hard_timeout is not None:
+            return int(hard_timeout)
+        return max(base, 180)
+    return base
+
+
 def _local_chain_fallback(prompt: str, hub_root: Path, effort: str | None = None) -> str:
     """本地模型降级链：LM Studio(1234) → local_chat_fallbacks（当前为空）；**无远程兜底**（OmniRoute 已移除）。
 
@@ -348,7 +362,7 @@ def _local_chain_fallback(prompt: str, hub_root: Path, effort: str | None = None
     用动态解析到的 chat 模型**再试一次**，把「静默降级」变成「自愈一次」；仍失败才继续降级。
     """
     cfg = load_engine_config()
-    timeout = int(cfg.get("timeout", 30))
+    timeout = _effective_local_timeout(cfg, effort)
     for url, model_name, max_tokens in _local_endpoint_chain(cfg):
         base = _endpoint_base(url)
         if not LLMHealthChecker.get_instance(base).is_available():
@@ -403,7 +417,7 @@ def _local_chat(prompt: str, hub_root: Path, model: str | None = None, effort: s
     }
     if effort:
         payload["reasoning_effort"] = effort
-    timeout = int(cfg.get("timeout", 30))
+    timeout = _effective_local_timeout(cfg, effort)
 
     # LLM 健康检测（本地端点，现役 LM Studio）
     llm_base = url.rsplit("/v1/", 1)[0] if "/v1/" in url else url.rsplit("/", 1)[0]
@@ -418,9 +432,9 @@ def _local_chat(prompt: str, hub_root: Path, model: str | None = None, effort: s
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]["content"].strip()
 
-    # 使用弹性管道：Timeout(外) + Retry(内)
+    # 使用弹性管道：Timeout(外) + Retry(内)；外层略宽于 HTTP 超时，确保精确错误先返回
     pipeline = ResiliencePipelineBuilder()
-    pipeline.add_timeout(timeout=timeout)
+    pipeline.add_timeout(timeout=timeout + 5)
     pipeline.add_retry(
         max_attempts=2,
         base_delay=0.5,

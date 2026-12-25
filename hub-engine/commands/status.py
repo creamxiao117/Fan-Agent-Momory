@@ -521,7 +521,7 @@ def load_previous_snapshot(root: Path) -> dict | None:
         return None
     try:
         raw = json.loads(snapshot_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
         return None
     if not isinstance(raw, dict):
         return None
