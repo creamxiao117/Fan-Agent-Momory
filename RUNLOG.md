@@ -2,6 +2,13 @@
 
 按轮次（R1…）追加；每条含巡检/门禁结果、决策与进行中的事项。当前状态见 `WORK.md`。
 
+## [2026-12-25] R41 | D 盘迁移与全链路同步 + Trae/deepseek 退役 + AGY 上下文治理 + AutoDeBug 全线验绿
+
+- **D 盘迁移与跨仓同步**：主仓与 `AgentMemoryHub` 迁至 `D:\AIwork\20260817-Fan-Agent-Momory`，重建 `.venv`（Python 3.11.15），同步 4 个计划任务工作目录、5 份 MCP 配置、4 份平台记忆与 155+ 份关联仓/脚本路径（覆盖 Hermes、SkillHub、Obsidian、LingGanPro、PluginHub、VideoHub）。
+- **平台退役与工具升级**：完整清理 Trae CN（终止残留 `browser-bridge.exe`、删除 `.trae-cn` 其余内容与 `AppData\Roaming\Trae CN`），创建 `AgentHub-CleanupMigratedBak`（2026-12-26 09:00 自动检验后移除最后 `.migrated-bak`）；退役 `deepseek` 适配器（保留 `pi` 的 `deepseek-v*` 档位）并刷新 `capabilities.*`/`INDEX*.md`/`INVENTORY.json`；Pi Agent 升至 `1.11.0`（MCP 7 工具正常），Hermes 3 个 cron 脚本钉死 D 盘 `.venv`。当前 `platform_healthcheck` **6/6 全绿**，`capability_reconcile` **0 fail / 0 warn**。
+- **AGY 上下文治理（50%/65% · 6 轮换窗）**：统一 `usage-monitor` 阈值 `[50, 65]`、用户变量 `AGY_CLI_AUTO_COMPACT_OVERRIDE=65%`、增量 Hook `context-guard.mjs`（第 1~5 轮按端分流，满 5 次 compact 后第 6 轮 60% 触发智能 Handoff 换窗）与 `rules/memory-hub.md` GR-3 兜底（9 场景自测通过）。
+- **AutoDeBug 四线全绿**：主仓补齐 15 处 `UnicodeDecodeError` 容错并恢复 3 个测试 nodeid 以满足 L2 棘轮（`3415cb9` / `1920e1e`）→ `full PASS`（`V-20261225-125030-c80ae1`，**1109/1109 skip=0**）；Hermes 脚本清零 6 项编码缺陷与 47 Ruff → `gate PASS`（`V-20261225-125105-ac922f`）；SkillHub 清零 frontmatter/F821/811 Ruff 并建立 `.autodebug/config.yaml` 13 条外部按需技能白名单（`26a6175`）→ `gate PASS`（`V-20261225-130520-8789f9`，**98/98 skip=0**）；AutoDeBug 增强 `kind: mcp` 豁免与严格 `router_registry_allowlist`（`6c2083c`）→ `gate PASS`（`V-20261225-130530-208bb1`，**109/109 skip=0**）。
+
 ## [2026-12-24] R40 | 根治 B6（启动自清异源 `PYTHONPATH`）+ 三仓推送收口
 
 - **三仓推送**：`202612-AutoDeBug`（`59758e4..3372ed4`）、`AgentMemoryHub`（`e518480..1bcc3bc`）、`Fan-Agent-Momory`（`3895965..0846b7f`）均已快进推送至 `origin`。
